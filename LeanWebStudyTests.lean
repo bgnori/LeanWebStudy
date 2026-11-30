@@ -33,6 +33,27 @@ def queryMatches (requestId : Nat) : Bool :=
   | .ok _ => false
   | .error _ => true
 
+#guard match Parquet.validateSale " 東京 " 100 with
+  | .ok city => city == "東京"
+  | .error _ => false
+#guard match Parquet.validateSale "  " 100 with
+  | .ok _ => false
+  | .error _ => true
+#guard match Parquet.validateSale "東京" 1000000001 with
+  | .ok _ => false
+  | .error _ => true
+#guard match Parquet.appendSale #[{ id := 4, city := "大阪", amount := 950 }] "京都" 300 with
+  | .ok sales => sales.back? == some { id := 5, city := "京都", amount := 300 }
+  | .error _ => false
+#guard match Parquet.replaceSale
+    #[{ id := 4, city := "大阪", amount := 950 }] 4 "奈良" 1200 with
+  | .ok sales => sales == #[{ id := 4, city := "奈良", amount := 1200 }]
+  | .error _ => false
+#guard match Parquet.replaceSale
+    #[{ id := 4, city := "大阪", amount := 950 }] 5 "奈良" 1200 with
+  | .ok _ => false
+  | .error _ => true
+
 #guard (Chat.response 1
   "{\"type\":\"message\",\"requestId\":\"test\",\"author\":\" Ada \",\"message\":\"Hi\"}".toUTF8).1
 #guard !(Chat.response 1 "{}".toUTF8).1

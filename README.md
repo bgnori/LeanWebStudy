@@ -75,7 +75,9 @@ Stop it with Ctrl+C.
 | `GET /` | Index of the feature pages |
 | `GET /sqlite/` | MapleSQL-generated queries executed against SQLite, with user data |
 | `GET /sqlite/users` | SQLite users example |
-| `GET /parquet/` | DuckDB CLI writes synthetic data to a temporary Parquet file, reads it back, and aggregates it |
+| `GET /parquet/` | Add and update sales in `data/sales.parquet`; view the rows and city totals |
+| `POST /parquet/add` | Add a sales row to the persistent Parquet file |
+| `POST /parquet/update` | Update a sales row in the persistent Parquet file |
 | `GET /templates/` | HTML template examples index |
 | `GET /templates/lean-html` | lean-html template example |
 | `GET /board/` | SQLite-backed bulletin board page |

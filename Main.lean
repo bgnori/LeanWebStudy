@@ -20,14 +20,16 @@ def main (args : List String) : IO Unit := do
   let counter <- Std.Mutex.new 0
   let database <- Std.Mutex.new (← LeanWebStudy.Database.seededMemory)
   let orderBook <- Std.Mutex.new LeanWebStudy.OrderBook.initial
+  LeanWebStudy.Parquet.ensureInitialized
+  let parquetLock <- Std.Mutex.new ()
   let sseChat <- LeanWebStudy.SSEChat.new
   let samePortChat <- LeanWebStudy.SamePortChat.new
   let chat ← LeanWebStudy.Chat.openServer port.toUInt16
     LeanWebStudy.Chat.response LeanWebStudy.Pong.response
   let chatPort ← LeanWebStudy.Chat.port chat
   let wsChat ← LeanWebStudy.WsChat.openServer port.toUInt16
-  let handler := LeanWebStudy.WebHandler.create counter database orderBook pages sseChat
-    port.toUInt16 chatPort wsChat.port samePortChat
+  let handler := LeanWebStudy.WebHandler.create counter database orderBook parquetLock
+    pages sseChat port.toUInt16 chatPort wsChat.port samePortChat
   Std.Async.Async.block do
     let server <- Std.Http.Server.serveUpgradable
       (.v4 { addr := Std.Net.IPv4Addr.ofParts 127 0 0 1, port := port.toUInt16 })

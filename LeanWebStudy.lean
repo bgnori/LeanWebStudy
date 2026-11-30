@@ -48,6 +48,7 @@ structure WebHandler where
   counter : Std.Mutex Nat
   database : Std.Mutex Database
   orderBook : Std.Mutex OrderBook.Book
+  parquetLock : Std.Mutex Unit
   pages : DevPages
   router : Lithe.Router
   httpPort : UInt16
@@ -696,6 +697,54 @@ def WebHandler.shopOrderStatusRoute (self : WebHandler) : Lithe.Handler := fun c
     "/shop/admin/orders/" else "/shop/admin/orders/processed/"
   pure (Lithe.Response.empty 303 |>.setHeader "Location" location)
 
+def WebHandler.parquetAddRoute (self : WebHandler) : Lithe.Handler := fun context => do
+  unless self.validLocalOrigin context do
+    throw { status := 403, code := "invalid_origin", message := "request origin is not allowed" }
+  let params ← Lithe.Form.params (limit := some 4096) context
+  let some city := WebHandler.formField params "city" |
+    throw (Lithe.HttpError.badRequest "exactly one city field is required")
+  let some amountText := WebHandler.formField params "amount" |
+    throw (Lithe.HttpError.badRequest "exactly one amount field is required")
+  let some amount := amountText.toNat? |
+    throw (Lithe.HttpError.badRequest "amount must be a non-negative whole number")
+  let city ← match Parquet.validateSale city amount with
+    | .ok city => pure city
+    | .error error => throw (Lithe.HttpError.badRequest error)
+  let result ← self.parquetLock.atomically do
+    let _ ← get
+    Parquet.addSale city amount
+  match result with
+  | .ok _ => pure (Lithe.Response.empty 303 |>.setHeader "Location" "/parquet/")
+  | .error error => throw (Lithe.HttpError.badRequest error)
+
+def WebHandler.parquetUpdateRoute (self : WebHandler) : Lithe.Handler := fun context => do
+  unless self.validLocalOrigin context do
+    throw { status := 403, code := "invalid_origin", message := "request origin is not allowed" }
+  let params ← Lithe.Form.params (limit := some 4096) context
+  let some idText := WebHandler.formField params "id" |
+    throw (Lithe.HttpError.badRequest "exactly one id field is required")
+  let some id := idText.toNat? |
+    throw (Lithe.HttpError.badRequest "id must be a positive integer")
+  if id == 0 then
+    throw (Lithe.HttpError.badRequest "id must be a positive integer")
+  let some city := WebHandler.formField params "city" |
+    throw (Lithe.HttpError.badRequest "exactly one city field is required")
+  let some amountText := WebHandler.formField params "amount" |
+    throw (Lithe.HttpError.badRequest "exactly one amount field is required")
+  let some amount := amountText.toNat? |
+    throw (Lithe.HttpError.badRequest "amount must be a non-negative whole number")
+  let city ← match Parquet.validateSale city amount with
+    | .ok city => pure city
+    | .error error => throw (Lithe.HttpError.badRequest error)
+  let result ← self.parquetLock.atomically do
+    let _ ← get
+    Parquet.updateSale id city amount
+  match result with
+  | .ok () => pure (Lithe.Response.empty 303 |>.setHeader "Location" "/parquet/")
+  | .error "sale not found" =>
+    throw { status := 404, code := "sale_not_found", message := "sale not found" }
+  | .error error => throw (Lithe.HttpError.badRequest error)
+
 def WebHandler.fallback (self : WebHandler) : Lithe.Handler := fun context => do
   if context.req.method != .GET then
     return (Lithe.Response.text "Only GET is supported\n").withStatus 405
@@ -851,16 +900,19 @@ def WebHandler.registerRoutes (self : WebHandler) : Lithe.Router :=
     |>.post "/shop/orders" (self.shopCreateOrderRoute)
     |>.post "/shop/admin/inventory/update" (self.shopInventoryUpdateRoute)
     |>.post "/shop/admin/orders/status" (self.shopOrderStatusRoute)
+    |>.post "/parquet/add" (self.parquetAddRoute)
+    |>.post "/parquet/update" (self.parquetUpdateRoute)
     |>.withFallback (self.fallback)
 
 def WebHandler.create
     (counter : Std.Mutex Nat) (database : Std.Mutex Database)
-    (orderBook : Std.Mutex OrderBook.Book) (pages : DevPages)
+    (orderBook : Std.Mutex OrderBook.Book) (parquetLock : Std.Mutex Unit)
+    (pages : DevPages)
     (sseChat : SSEChat.Server) (httpPort chatPort : UInt16)
     (wsChatPort : UInt16) (samePortChat : SamePortChat.Server) :
     WebHandler :=
   let handler : WebHandler := {
-    counter, database, orderBook, pages, sseChat, httpPort, chatPort, wsChatPort,
+    counter, database, orderBook, parquetLock, pages, sseChat, httpPort, chatPort, wsChatPort,
     samePortChat, router := .empty }
   { handler with router := handler.registerRoutes }
 

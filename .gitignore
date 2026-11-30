@@ -1,3 +1,5 @@
 /.lake
 __pycache__/
 /reports/
+/data/sales.parquet
+/data/sales.parquet.next
