@@ -39,8 +39,10 @@ For definitions and classifications of project, web, and Lean terminology, see t
 To keep development builds from using all of the host's resources, open this
 repository in its Dev Container. The container is limited to 2 CPUs and 4 GiB
 of memory, with no additional swap. Its image includes the pinned Lean
-toolchain and the system build prerequisites; `lake update` runs after the
-container is created. The preview ports 8080 and 18080 are forwarded.
+toolchain, SQLite development library, other system build prerequisites, and
+DuckDB CLI 1.4.4 (Linux amd64/arm64); `lake update` runs after the container is
+created. Rebuild the Dev Container after changes to its Dockerfile. The preview
+ports 8080 and 18080 are forwarded.
 
 These Docker resource limits apply when the Dev Container is run by a
 Docker-compatible local environment. If a build runs out of memory, adjust the
