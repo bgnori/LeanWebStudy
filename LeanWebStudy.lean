@@ -9,6 +9,7 @@ import LeanWebStudy.ChatPage
 import LeanWebStudy.Pong
 import LeanWebStudy.SSEChat
 import LeanWebStudy.OrderBook
+import LeanWebStudy.Parquet
 import LeanWebStudy.Shop
 import LeanWebStudy.ShopAdmin
 import LeanWebStudy.IRT

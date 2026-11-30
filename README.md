@@ -31,6 +31,8 @@ For definitions and classifications of project, web, and Lean terminology, see t
   [lean-toolchain](lean-toolchain): **Lean 4.35.0**.
 - Linux with a C compiler, SQLite and libwebsockets development libraries. On Debian/Ubuntu:
   `sudo apt-get install build-essential libsqlite3-dev libwebsockets-dev`.
+- To use the `/parquet/` example, install the [DuckDB CLI](https://duckdb.org/install/)
+  and make the `duckdb` command available on `PATH`.
 
 ## VS Code Dev Container
 
@@ -71,6 +73,7 @@ Stop it with Ctrl+C.
 | `GET /` | Index of the feature pages |
 | `GET /sqlite/` | MapleSQL-generated queries executed against SQLite, with user data |
 | `GET /sqlite/users` | SQLite users example |
+| `GET /parquet/` | DuckDB CLI writes synthetic data to a temporary Parquet file, reads it back, and aggregates it |
 | `GET /templates/` | HTML template examples index |
 | `GET /templates/lean-html` | lean-html template example |
 | `GET /board/` | SQLite-backed bulletin board page |

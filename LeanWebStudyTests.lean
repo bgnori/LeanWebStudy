@@ -24,6 +24,15 @@ def queryMatches (requestId : Nat) : Bool :=
 
 #guard escapeHtml "<script>&\"'" == "&lt;script&gt;&amp;&quot;&#39;"
 
+#guard match Parquet.decodeSalesTotals
+    "[{\"city\":\"大阪\",\"orders\":2,\"revenue\":1750}]" with
+  | .ok totals => totals == #[{ city := "大阪", orders := 2, revenue := 1750 }]
+  | .error _ => false
+
+#guard match Parquet.decodeSalesTotals "[{\"city\":\"大阪\",\"orders\":\"2\",\"revenue\":1750}]" with
+  | .ok _ => false
+  | .error _ => true
+
 #guard (Chat.response 1
   "{\"type\":\"message\",\"requestId\":\"test\",\"author\":\" Ada \",\"message\":\"Hi\"}".toUTF8).1
 #guard !(Chat.response 1 "{}".toUTF8).1

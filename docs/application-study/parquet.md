@@ -91,7 +91,8 @@ Parquetの例はそのSQLiteブリッジに統合せず、独立したParquetモ
 CLI実行、出力の解析、DuckDBのエラーをそのモジュールに集約すれば、
 後からC APIを試す際の変更範囲を限定できる。
 
-この文書は方式選定の調査であり、CLIやParquetの実装・依存追加を行ったことを示すものではない。
+サンプルは [`/parquet/`](../../Pages/parquet/index.lean) に実装した。
+DuckDB CLIが `PATH` にない場合、ページの実行はエラーになる。
 
 ## 参考資料
 
