@@ -97,6 +97,24 @@ CLI実行、出力の解析、DuckDBのエラーをそのモジュールに集�
 更新では同じディレクトリに新しいParquetファイルを作成してから置き換える。
 DuckDB CLIが `PATH` にない場合、初期化やページの実行はエラーになる。
 
+同じデータ・同じ画面に対するC API版を [`/parquet-ffi/`](../../Pages/parquet-ffi/index.lean) に実装した
+（チャットが同じ画面を複数の通信方式で提供しているのと同じ構成）。
+バックエンドは [ParquetFFI.lean](../../LeanWebStudy/ParquetFFI.lean) と
+[native/duckdb.c](../../native/duckdb.c) で、SQLiteブリッジと同じ
+`lean_register_external_class` 方式の独立したCブリッジである。
+CLI版との違いは次のとおり。
+
+- プロセスを起動せず、サーバー常駐のインメモリDuckDB接続を使い回す。
+- ユーザー入力はSQL文字列へ埋め込まず、プリペアドステートメントにバインドする
+  （ファイルパスのみ、COPY先をバインドできないためSQLリテラルとして埋め込む）。
+- 結果はJSONを経由せず、DuckDBの結果値をLeanの型へ直接変換する。
+- ページ（別プロセスのワーカー）はFFIを呼ばず、サーバーが読んだデータを
+  ページコンテキスト経由で受け取る。
+
+両バックエンドは同じ `Std.Mutex` で直列化され、同じファイルを安全に共有する。
+C API版には `/usr/local/lib/libduckdb.so` と `/usr/local/include/duckdb.h` が必要で、
+Dev Containerはどちらも導入済みである。
+
 ## 参考資料
 
 - [DuckDB: Reading and Writing Parquet Files](https://duckdb.org/docs/stable/data/parquet/overview)

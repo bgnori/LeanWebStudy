@@ -55,6 +55,18 @@ structure ShopOrder where
   items : Array ShopOrderItem
   deriving Lean.ToJson, Lean.FromJson, BEq
 
+structure ParquetSale where
+  id : Nat
+  city : String
+  amount : Nat
+  deriving Lean.ToJson, Lean.FromJson, BEq
+
+structure ParquetCityTotal where
+  city : String
+  orders : Nat
+  revenue : Nat
+  deriving Lean.ToJson, Lean.FromJson, BEq
+
 structure Context where
   requestId : Nat
   path : String
@@ -67,6 +79,8 @@ structure Context where
   shopLatestOrderId : Option Int := none
   shopInventory : Array ShopInventoryItem := #[]
   shopOrders : Array ShopOrder := #[]
+  parquetSales : Array ParquetSale := #[]
+  parquetTotals : Array ParquetCityTotal := #[]
   chatPort : Nat := 0
   deriving Lean.ToJson
 
@@ -97,6 +111,12 @@ instance : Lean.FromJson Context where
     let shopOrders <- match fields.get? "shopOrders" with
       | some value => Lean.fromJson? value
       | none => pure #[]
+    let parquetSales <- match fields.get? "parquetSales" with
+      | some value => Lean.fromJson? value
+      | none => pure #[]
+    let parquetTotals <- match fields.get? "parquetTotals" with
+      | some value => Lean.fromJson? value
+      | none => pure #[]
     let chatPort <- match fields.get? "chatPort" with
       | some value => do
         let port ← value.getNat?
@@ -115,6 +135,8 @@ instance : Lean.FromJson Context where
       shopLatestOrderId
       shopInventory
       shopOrders
+      parquetSales
+      parquetTotals
       chatPort }
 
 def escapeHtml (text : String) : String :=

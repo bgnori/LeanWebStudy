@@ -37,4 +37,5 @@ def main : IO Unit :=
         "<h2>都市ごとの集計</h2>" ++
         "<table><thead><tr><th>都市</th><th>注文数</th><th>売上合計</th></tr></thead>" ++
         s!"<tbody>{String.join totalRows.toList}</tbody></table>" ++
-        "<p><a href=\"/\">習作一覧へ戻る</a></p></body></html>")
+        "<p><a href=\"/parquet-ffi/\">C API版（C FFI）を見る</a> / " ++
+        "<a href=\"/\">習作一覧へ戻る</a></p></body></html>")

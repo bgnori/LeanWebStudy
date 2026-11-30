@@ -10,7 +10,13 @@ private def sqliteLinkArgs : Array String := run_io do
   let library <- IO.FS.realPath path
   let some directory := library.parent
     | throw (IO.userError "SQLite library has no parent directory")
-  return #["-B", directory.toString, "-L", directory.toString, "-lsqlite3", "-lwebsockets"]
+  -- Lean's bundled linker does not search /usr/local/lib, where libduckdb is installed.
+  let duckdb : System.FilePath := "/usr/local/lib/libduckdb.so"
+  unless (← duckdb.pathExists) do
+    throw (IO.userError
+      "DuckDB library not found; install libduckdb.so to /usr/local/lib (see .devcontainer/Dockerfile)")
+  return #["-B", directory.toString, "-L", directory.toString, "-lsqlite3", "-lwebsockets",
+    "-L", "/usr/local/lib", "-lduckdb"]
 
 package LeanWebStudy where
   version := v!"0.1.0"
@@ -43,6 +49,15 @@ target sqlite.o pkg : System.FilePath := do
 extern_lib sqlite pkg := do
   let obj <- sqlite.o.fetch
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "sqlite") #[obj]
+
+target duckdbbridge.o pkg : System.FilePath := do
+  let src <- inputFile (pkg.dir / "native" / "duckdb.c") true
+  buildO (pkg.buildDir / "native" / "duckdbbridge.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-fPIC", "-Wall", "-Wextra", "-Werror"]
+
+extern_lib duckdbbridge pkg := do
+  let obj <- duckdbbridge.o.fetch
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "duckdbbridge") #[obj]
 
 target chat.o pkg : System.FilePath := do
   let src <- inputFile (pkg.dir / "native" / "chat.c") true

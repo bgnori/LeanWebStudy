@@ -345,4 +345,23 @@ def main : IO Unit := do
   let fresh <- Database.seededMemory
   unless (← fresh.execute all) == SampleData.users do
     throw (IO.userError "In-memory databases must be isolated per connection")
+
+  let duck ← ParquetFFI.Connection.openMemory
+  unless (← duck.execute "SELECT CAST(? AS BIGINT) + 1 AS answer, ? AS label"
+      #[.integer 41, .text "ok"]) == #[#[.integer 42, .text "ok"]] do
+    throw (IO.userError "DuckDB FFI must bind parameters and return typed results")
+  unless (← duck.execute "SELECT CAST(? AS BIGINT), CAST(? AS BIGINT)"
+      #[.integer min, .integer max]) == #[#[.integer min, .integer max]] do
+    throw (IO.userError "DuckDB FFI integer boundaries must round-trip")
+  expectFailure (duck.execute "SELECT CAST(? AS BIGINT)" #[.integer (max + 1)])
+    "signed 64-bit"
+  expectFailure (duck.execute "SELECT 1" #[.integer 1]) "parameter count mismatch"
+  expectFailure (duck.execute "SELECT CAST(? AS BIGINT)") "parameter count mismatch"
+  expectFailure (duck.execute "SELECT NULL") "NULL"
+  expectFailure (duck.execute "SELECT 1.5") "Unsupported"
+  expectFailure (duck.execute "SELECT * FROM missing_table") "missing_table"
+  unless (← duck.execute "SELECT 1 AS id UNION ALL SELECT 2 ORDER BY id") ==
+      #[#[.integer 1], #[.integer 2]] do
+    throw (IO.userError "DuckDB FFI must return every result row in order")
   IO.println "PASS: SQLite execution, binding, result types, error recovery, memory isolation"
+  IO.println "PASS: DuckDB FFI binding, typed results, and error handling"

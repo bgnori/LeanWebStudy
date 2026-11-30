@@ -8,7 +8,8 @@ def main : IO Unit :=
         s!"<p>Page request: {context.requestId}</p>" ++
         "<h2>習作</h2><ul>" ++
         "<li><a href=\"/sqlite/\">MapleSQLで操作するSQLite</a></li>" ++
-        "<li><a href=\"/parquet/\">DuckDB CLIで読むParquet</a></li>" ++
+        "<li><a href=\"/parquet/\">DuckDB CLIで読み書きするParquet</a></li>" ++
+        "<li><a href=\"/parquet-ffi/\">DuckDB C APIで読み書きするParquet (C FFI)</a></li>" ++
         "<li><a href=\"/templates/\">lean-htmlテンプレート</a></li>" ++
         "<li><a href=\"/board/\">掲示板 Webアプリ</a></li>" ++
         "<li><a href=\"/wiki/\">Wiki Webアプリ</a></li>" ++

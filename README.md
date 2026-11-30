@@ -32,7 +32,9 @@ For definitions and classifications of project, web, and Lean terminology, see t
 - Linux with a C compiler, SQLite and libwebsockets development libraries. On Debian/Ubuntu:
   `sudo apt-get install build-essential libsqlite3-dev libwebsockets-dev`.
 - To use the `/parquet/` example, install the [DuckDB CLI](https://duckdb.org/install/)
-  and make the `duckdb` command available on `PATH`.
+  and make the `duckdb` command available on `PATH`. The `/parquet-ffi/` example
+  additionally needs `libduckdb.so` in `/usr/local/lib` and `duckdb.h` in
+  `/usr/local/include` (the Dev Container installs both).
 
 ## VS Code Dev Container
 
@@ -40,7 +42,7 @@ To keep development builds from using all of the host's resources, open this
 repository in its Dev Container. The container is limited to 2 CPUs and 4 GiB
 of memory, with no additional swap. Its image includes the pinned Lean
 toolchain, SQLite development library, other system build prerequisites, and
-DuckDB CLI 1.4.4 (Linux amd64/arm64); `lake update` runs after the container is
+DuckDB CLI 1.4.4 and libduckdb 1.4.4 (Linux amd64/arm64); `lake update` runs after the container is
 created. Rebuild the Dev Container after changes to its Dockerfile. The preview
 ports 8080 and 18080 are forwarded.
 
@@ -75,9 +77,12 @@ Stop it with Ctrl+C.
 | `GET /` | Index of the feature pages |
 | `GET /sqlite/` | MapleSQL-generated queries executed against SQLite, with user data |
 | `GET /sqlite/users` | SQLite users example |
-| `GET /parquet/` | Add and update sales in `data/sales.parquet`; view the rows and city totals |
-| `POST /parquet/add` | Add a sales row to the persistent Parquet file |
-| `POST /parquet/update` | Update a sales row in the persistent Parquet file |
+| `GET /parquet/` | Add and update sales in `data/sales.parquet` through the DuckDB CLI; view the rows and city totals |
+| `POST /parquet/add` | Add a sales row to the persistent Parquet file (CLI backend) |
+| `POST /parquet/update` | Update a sales row in the persistent Parquet file (CLI backend) |
+| `GET /parquet-ffi/` | The same Parquet sales data served through the in-process DuckDB C API |
+| `POST /parquet-ffi/add` | Add a sales row through the DuckDB C API backend |
+| `POST /parquet-ffi/update` | Update a sales row through the DuckDB C API backend |
 | `GET /templates/` | HTML template examples index |
 | `GET /templates/lean-html` | lean-html template example |
 | `GET /board/` | SQLite-backed bulletin board page |

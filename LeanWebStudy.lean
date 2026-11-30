@@ -10,6 +10,7 @@ import LeanWebStudy.Pong
 import LeanWebStudy.SSEChat
 import LeanWebStudy.OrderBook
 import LeanWebStudy.Parquet
+import LeanWebStudy.ParquetFFI
 import LeanWebStudy.Shop
 import LeanWebStudy.ShopAdmin
 import LeanWebStudy.IRT
@@ -48,7 +49,7 @@ structure WebHandler where
   counter : Std.Mutex Nat
   database : Std.Mutex Database
   orderBook : Std.Mutex OrderBook.Book
-  parquetLock : Std.Mutex Unit
+  parquet : Std.Mutex ParquetFFI.Connection
   pages : DevPages
   router : Lithe.Router
   httpPort : UInt16
@@ -480,6 +481,15 @@ def WebHandler.servePage (self : WebHandler) (path : String) : IO Lithe.Response
           shopInventory := ← self.shopInventory products
           shopOrders := (← self.shopOrders products).reverse }
       context := shopContext
+    if path == "/parquet-ffi" || path == "/parquet-ffi/" then
+      let (sales, totals) ← self.parquet.atomically do
+        let connection ← get
+        pure (← ParquetFFI.allSales connection, ← ParquetFFI.salesByCity connection)
+      context := { context with
+        parquetSales := sales.map fun sale =>
+          { id := sale.id, city := sale.city, amount := sale.amount }
+        parquetTotals := totals.map fun total =>
+          { city := total.city, orders := total.orders, revenue := total.revenue } }
     let html <- DevPages.render source context
     return (Lithe.Response.html html).setHeader "Cache-Control" "no-store"
   catch error =>
@@ -697,7 +707,10 @@ def WebHandler.shopOrderStatusRoute (self : WebHandler) : Lithe.Handler := fun c
     "/shop/admin/orders/" else "/shop/admin/orders/processed/"
   pure (Lithe.Response.empty 303 |>.setHeader "Location" location)
 
-def WebHandler.parquetAddRoute (self : WebHandler) : Lithe.Handler := fun context => do
+-- Shared form parsing for both Parquet backends (DuckDB CLI and C API).
+private def WebHandler.parquetSaleForm (self : WebHandler)
+    (context : Lithe.RequestCtx) :
+    ExceptT Lithe.HttpError IO (Std.HashMap String (Array String) × String × Nat) := do
   unless self.validLocalOrigin context do
     throw { status := 403, code := "invalid_origin", message := "request origin is not allowed" }
   let params ← Lithe.Form.params (limit := some 4096) context
@@ -707,43 +720,64 @@ def WebHandler.parquetAddRoute (self : WebHandler) : Lithe.Handler := fun contex
     throw (Lithe.HttpError.badRequest "exactly one amount field is required")
   let some amount := amountText.toNat? |
     throw (Lithe.HttpError.badRequest "amount must be a non-negative whole number")
-  let city ← match Parquet.validateSale city amount with
-    | .ok city => pure city
-    | .error error => throw (Lithe.HttpError.badRequest error)
-  let result ← self.parquetLock.atomically do
-    let _ ← get
-    Parquet.addSale city amount
-  match result with
-  | .ok _ => pure (Lithe.Response.empty 303 |>.setHeader "Location" "/parquet/")
+  match Parquet.validateSale city amount with
+  | .ok city => return (params, city, amount)
   | .error error => throw (Lithe.HttpError.badRequest error)
 
-def WebHandler.parquetUpdateRoute (self : WebHandler) : Lithe.Handler := fun context => do
-  unless self.validLocalOrigin context do
-    throw { status := 403, code := "invalid_origin", message := "request origin is not allowed" }
-  let params ← Lithe.Form.params (limit := some 4096) context
+private def WebHandler.parquetSaleId
+    (params : Std.HashMap String (Array String)) :
+    ExceptT Lithe.HttpError IO Nat := do
   let some idText := WebHandler.formField params "id" |
     throw (Lithe.HttpError.badRequest "exactly one id field is required")
   let some id := idText.toNat? |
     throw (Lithe.HttpError.badRequest "id must be a positive integer")
   if id == 0 then
     throw (Lithe.HttpError.badRequest "id must be a positive integer")
-  let some city := WebHandler.formField params "city" |
-    throw (Lithe.HttpError.badRequest "exactly one city field is required")
-  let some amountText := WebHandler.formField params "amount" |
-    throw (Lithe.HttpError.badRequest "exactly one amount field is required")
-  let some amount := amountText.toNat? |
-    throw (Lithe.HttpError.badRequest "amount must be a non-negative whole number")
-  let city ← match Parquet.validateSale city amount with
-    | .ok city => pure city
-    | .error error => throw (Lithe.HttpError.badRequest error)
-  let result ← self.parquetLock.atomically do
-    let _ ← get
-    Parquet.updateSale id city amount
+  return id
+
+private def parquetAddResponse (location : String)
+    (result : Except String Parquet.Sale) : ExceptT Lithe.HttpError IO Lithe.Response :=
   match result with
-  | .ok () => pure (Lithe.Response.empty 303 |>.setHeader "Location" "/parquet/")
+  | .ok _ => pure (Lithe.Response.empty 303 |>.setHeader "Location" location)
+  | .error error => throw (Lithe.HttpError.badRequest error)
+
+private def parquetUpdateResponse (location : String)
+    (result : Except String Unit) : ExceptT Lithe.HttpError IO Lithe.Response :=
+  match result with
+  | .ok () => pure (Lithe.Response.empty 303 |>.setHeader "Location" location)
   | .error "sale not found" =>
     throw { status := 404, code := "sale_not_found", message := "sale not found" }
   | .error error => throw (Lithe.HttpError.badRequest error)
+
+def WebHandler.parquetAddRoute (self : WebHandler) : Lithe.Handler := fun context => do
+  let (_, city, amount) ← self.parquetSaleForm context
+  let result ← self.parquet.atomically do
+    let _ ← get
+    Parquet.addSale city amount
+  parquetAddResponse "/parquet/" result
+
+def WebHandler.parquetUpdateRoute (self : WebHandler) : Lithe.Handler := fun context => do
+  let (params, city, amount) ← self.parquetSaleForm context
+  let id ← WebHandler.parquetSaleId params
+  let result ← self.parquet.atomically do
+    let _ ← get
+    Parquet.updateSale id city amount
+  parquetUpdateResponse "/parquet/" result
+
+def WebHandler.parquetFFIAddRoute (self : WebHandler) : Lithe.Handler := fun context => do
+  let (_, city, amount) ← self.parquetSaleForm context
+  let result ← self.parquet.atomically do
+    let connection ← get
+    ParquetFFI.addSale connection city amount
+  parquetAddResponse "/parquet-ffi/" result
+
+def WebHandler.parquetFFIUpdateRoute (self : WebHandler) : Lithe.Handler := fun context => do
+  let (params, city, amount) ← self.parquetSaleForm context
+  let id ← WebHandler.parquetSaleId params
+  let result ← self.parquet.atomically do
+    let connection ← get
+    ParquetFFI.updateSale connection id city amount
+  parquetUpdateResponse "/parquet-ffi/" result
 
 def WebHandler.fallback (self : WebHandler) : Lithe.Handler := fun context => do
   if context.req.method != .GET then
@@ -902,17 +936,20 @@ def WebHandler.registerRoutes (self : WebHandler) : Lithe.Router :=
     |>.post "/shop/admin/orders/status" (self.shopOrderStatusRoute)
     |>.post "/parquet/add" (self.parquetAddRoute)
     |>.post "/parquet/update" (self.parquetUpdateRoute)
+    |>.post "/parquet-ffi/add" (self.parquetFFIAddRoute)
+    |>.post "/parquet-ffi/update" (self.parquetFFIUpdateRoute)
     |>.withFallback (self.fallback)
 
 def WebHandler.create
     (counter : Std.Mutex Nat) (database : Std.Mutex Database)
-    (orderBook : Std.Mutex OrderBook.Book) (parquetLock : Std.Mutex Unit)
+    (orderBook : Std.Mutex OrderBook.Book)
+    (parquet : Std.Mutex ParquetFFI.Connection)
     (pages : DevPages)
     (sseChat : SSEChat.Server) (httpPort chatPort : UInt16)
     (wsChatPort : UInt16) (samePortChat : SamePortChat.Server) :
     WebHandler :=
   let handler : WebHandler := {
-    counter, database, orderBook, parquetLock, pages, sseChat, httpPort, chatPort, wsChatPort,
+    counter, database, orderBook, parquet, pages, sseChat, httpPort, chatPort, wsChatPort,
     samePortChat, router := .empty }
   { handler with router := handler.registerRoutes }
 
