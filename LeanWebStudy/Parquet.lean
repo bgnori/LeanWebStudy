@@ -22,8 +22,22 @@ def decodeSalesTotals (output : String) : Except String (Array SalesTotal) :=
 
 def dataFile : System.FilePath := "data/sales.parquet"
 
+def analysisFile : System.FilePath := "data/sales-analysis.parquet"
+
 private def sqlStringLiteral (value : String) : String :=
   "'" ++ value.replace "'" "''" ++ "'"
+
+def analysisNullCheckSql (file : System.FilePath) : String :=
+  s!"SELECT CASE WHEN count(*) FILTER (WHERE city IS NULL OR amount IS NULL) > 0 " ++
+    s!"THEN error('analysis city and amount must not be NULL') ELSE 0 END AS validation " ++
+    s!"FROM read_parquet({sqlStringLiteral file.toString})"
+
+def analysisSql (file : System.FilePath) : String :=
+  s!"SELECT city, CAST(count(*) AS BIGINT) AS orders, " ++
+    s!"CAST(sum(amount) AS INTEGER) AS revenue " ++
+    s!"FROM read_parquet({sqlStringLiteral file.toString}) " ++
+    "WHERE amount >= 1000 GROUP BY city " ++
+    "ORDER BY revenue DESC, city ASC LIMIT 10"
 
 private def runDuckDB (sql : String) : IO String := do
   let result ← IO.Process.output {
@@ -35,6 +49,35 @@ private def runDuckDB (sql : String) : IO String := do
       s!"DuckDB CLI failed with exit code {result.exitCode}:\n{result.stderr}{result.stdout}")
   unless result.stderr.isEmpty do IO.eprint result.stderr
   return result.stdout
+
+def ensureAnalysisInitialized : IO Unit := do
+  IO.FS.createDirAll (analysisFile.parent.getD ".")
+  unless ← analysisFile.pathExists do
+    let staging := System.FilePath.mk (analysisFile.toString ++ ".next")
+    if ← staging.pathExists then
+      throw (IO.userError s!"Analysis staging file already exists: {staging}")
+    try
+      let _ ← runDuckDB <|
+        "COPY (SELECT id::INTEGER AS id, city::VARCHAR AS city, amount::INTEGER AS amount " ++
+        "FROM (VALUES (1, 'Tokyo', 1200), (2, 'Tokyo', 1500), " ++
+        "(3, 'Kyoto', 800), (4, 'Kyoto', 1000), (5, 'Osaka', 1800), " ++
+        "(6, 'Sapporo', 1600), (7, 'Fukuoka', 1600), (8, 'Kobe', 1500), " ++
+        "(9, 'Sendai', 1400), (10, 'Nara', 1300), (11, 'Nagoya', 1200), " ++
+        "(12, 'Hiroshima', 1100), (13, 'Kanazawa', 1000), (14, 'Okinawa', 1000), " ++
+        "(15, 'Kumamoto', 1000)) AS sales(id, city, amount)) TO " ++
+        s!"{sqlStringLiteral staging.toString} (FORMAT PARQUET)"
+      IO.FS.rename staging analysisFile
+    finally
+      if ← staging.pathExists then IO.FS.removeFile staging
+
+def analyzeFile (file : System.FilePath) : IO (Array SalesTotal) := do
+  discard <| runDuckDB (analysisNullCheckSql file)
+  let output ← runDuckDB (analysisSql file)
+  -- DuckDB CLI emits no JSON for an empty result set.
+  if output.trimAscii.isEmpty then return #[]
+  match decodeSalesTotals output with
+  | .ok totals => pure totals
+  | .error error => throw (IO.userError s!"Could not decode analysis result: {error}")
 
 def validateSale (city : String) (amount : Nat) : Except String String := do
   let city := city.trimAscii.toString

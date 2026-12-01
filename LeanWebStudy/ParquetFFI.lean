@@ -45,6 +45,20 @@ private def sqlStringLiteral (value : String) : String :=
 private def dataFileLiteral : String :=
   sqlStringLiteral Parquet.dataFile.toString
 
+def analyzeFile (connection : Connection) (file : System.FilePath) :
+    IO (Array Parquet.SalesTotal) := do
+  discard <| connection.execute (Parquet.analysisNullCheckSql file)
+  let rows ← connection.execute (Parquet.analysisSql file)
+  rows.mapM fun row =>
+    match row.toList with
+    | [.text city, .integer orders, .integer revenue] => do
+      let some orders := orders.toNat? |
+        throw (IO.userError "City order count must be non-negative")
+      let some revenue := revenue.toNat? |
+        throw (IO.userError "City revenue must be non-negative")
+      pure { city, orders, revenue : Parquet.SalesTotal }
+    | _ => throw (IO.userError "Unexpected DuckDB analysis result")
+
 def allSales (connection : Connection) : IO (Array Parquet.Sale) := do
   let rows ← connection.execute
     s!"SELECT id, city, amount FROM read_parquet({dataFileLiteral}) ORDER BY id"

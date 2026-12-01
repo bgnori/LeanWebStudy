@@ -129,6 +129,17 @@ def replace (table : Table) (id : Nat) (city : String) (amount : Nat) :
   updated := { updated with amounts := updated.amounts.set! index (Int.ofNat amount) }
   return updated
 
+private def decodeTotals (dataset : Dataset) :
+    Except String (Array LeanWebStudy.Parquet.SalesTotal) :=
+  (Array.range dataset.rowCount).mapM fun index => do
+    let row ← dataset.row index
+    match row.toList with
+    | [some (.string city), some (.int64 orders), some (.int32 revenue)] =>
+      let some orders := orders.toNat? | throw "order count cannot be negative"
+      let some revenue := revenue.toNat? | throw "sales revenue cannot be negative"
+      pure { city, orders, revenue : LeanWebStudy.Parquet.SalesTotal }
+    | _ => throw "unexpected grouped sales result"
+
 def totals (table : Table) : Except String (Array LeanWebStudy.Parquet.SalesTotal) := do
   let dataset ← toDataset table
   let grouped ← Dataset.groupBy dataset #["city"] #[
@@ -136,14 +147,30 @@ def totals (table : Table) : Except String (Array LeanWebStudy.Parquet.SalesTota
     { name := "revenue", kind := .sum, column := some "amount",
       nullPolicy := some .reject }]
   let ordered ← Dataset.sort grouped "city"
-  (Array.range ordered.rowCount).mapM fun index => do
-    let row ← ordered.row index
-    match row.toList with
-    | [some (.string city), some (.int64 orders), some (.int32 revenue)] =>
-      let some orders := orders.toNat? | throw "order count cannot be negative"
-      let some revenue := revenue.toNat? | throw "sales revenue cannot be negative"
-      pure { city, orders, revenue : LeanWebStudy.Parquet.SalesTotal }
-    | _ => throw "unexpected grouped sales result"
+  decodeTotals ordered
+
+def analyze (dataset : Dataset) : Except String (Array LeanWebStudy.Parquet.SalesTotal) := do
+  let dataset ← dataset.select #["city", "amount"]
+  let dataset ← dataset.requireNonNull "city"
+  let dataset ← dataset.requireNonNull "amount"
+  let selected ← dataset.filter
+    (.greaterOrEqual (.column "amount") (.literal (.int32 1000)))
+  let grouped ← selected.groupBy #["city"] #[
+    { name := "orders", kind := .countRows },
+    { name := "revenue", kind := .sum, column := some "amount",
+      nullPolicy := some .reject }]
+  let sorted ← grouped.sortBy #[
+    { name := "revenue", ascending := false },
+    { name := "city" }]
+  let result ← sorted.limit 10
+  decodeTotals result
+
+def analyzeFile (connection : LeanWebStudy.ParquetFFI.Connection)
+    (file : System.FilePath) : IO (Array LeanWebStudy.Parquet.SalesTotal) := do
+  let dataset ← LeanWebStudy.Dataset.DuckDB.readParquet connection file
+  match analyze dataset with
+  | .ok totals => pure totals
+  | .error error => throw (IO.userError s!"Could not analyze sales Dataset: {error}")
 
 private def load (connection : LeanWebStudy.ParquetFFI.Connection) :
     IO Table := do

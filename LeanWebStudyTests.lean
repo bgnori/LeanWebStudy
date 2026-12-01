@@ -326,6 +326,62 @@ def expectFailure (action : IO α) (message : String) : IO Unit := do
       throw (IO.userError s!"Expected error containing '{message}', got '{error}'")
   | none => throw (IO.userError s!"Expected failure: {message}")
 
+def analysisSchema : Schema := { fields := #[
+  { name := "city", type := .string, nullable := true },
+  { name := "amount", type := .int32, nullable := true }] }
+
+def testParquetAnalysis (duck : ParquetFFI.Connection) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "sales.parquet"
+    let writeRows (rows : Array (Array (Option Value))) : IO Unit := do
+      let dataset ← match Dataset.fromRows analysisSchema rows with
+        | .ok dataset => pure dataset
+        | .error error => throw (IO.userError error)
+      Dataset.DuckDB.writeParquet duck file dataset
+    let checkAll (expected : Array Parquet.SalesTotal) : IO Unit := do
+      let before ← IO.FS.readBinFile file
+      let cli ← Parquet.analyzeFile file
+      let ffi ← ParquetFFI.analyzeFile duck file
+      let lean ← Dataset.Sales.analyzeFile duck file
+      unless cli == expected && ffi == expected && lean == expected do
+        throw (IO.userError s!"Analysis results differ: CLI {repr cli}, FFI {repr ffi}, Lean {repr lean}")
+      unless (← IO.FS.readBinFile file) == before do
+        throw (IO.userError "Analysis must not modify the source Parquet file")
+    let pairs : Array (String × Int) := #[
+      ("A", 1000), ("B", 1000), ("C", 1100), ("D", 1200),
+      ("E", 1300), ("F", 1400), ("G", 1500), ("H", 1600),
+      ("I", 1800), ("J", 1800), ("K", 1900), ("L", 2000),
+      ("K", 1000), ("K", 999)]
+    writeRows (pairs.map fun (city, amount) =>
+      #[some (.string city), some (.int32 amount)])
+    checkAll #[
+      { city := "K", orders := 2, revenue := 2900 },
+      { city := "L", orders := 1, revenue := 2000 },
+      { city := "I", orders := 1, revenue := 1800 },
+      { city := "J", orders := 1, revenue := 1800 },
+      { city := "H", orders := 1, revenue := 1600 },
+      { city := "G", orders := 1, revenue := 1500 },
+      { city := "F", orders := 1, revenue := 1400 },
+      { city := "E", orders := 1, revenue := 1300 },
+      { city := "D", orders := 1, revenue := 1200 },
+      { city := "C", orders := 1, revenue := 1100 }]
+    writeRows #[]
+    checkAll #[]
+    writeRows #[#[none, some (.int32 999)]]
+    expectFailure (Parquet.analyzeFile file) "NULL"
+    expectFailure (ParquetFFI.analyzeFile duck file) "NULL"
+    expectFailure (Dataset.Sales.analyzeFile duck file) "NULL"
+    writeRows #[#[some (.string "A"), none]]
+    expectFailure (Parquet.analyzeFile file) "NULL"
+    expectFailure (ParquetFFI.analyzeFile duck file) "NULL"
+    expectFailure (Dataset.Sales.analyzeFile duck file) "NULL"
+    writeRows #[
+      #[some (.string "A"), some (.int32 2147483647)],
+      #[some (.string "A"), some (.int32 1000)]]
+    expectFailure (Parquet.analyzeFile file) "out of range"
+    expectFailure (ParquetFFI.analyzeFile duck file) "out of range"
+    expectFailure (Dataset.Sales.analyzeFile duck file) "overflow"
+
 def main : IO Unit := do
   unless datasetDropMissingTest && datasetNullFilterTest &&
       datasetNullableCompareRejectTest && datasetNullableGroupKeyRejectTest &&
@@ -546,6 +602,7 @@ def main : IO Unit := do
     throw (IO.userError "In-memory databases must be isolated per connection")
 
   let duck ← ParquetFFI.Connection.openMemory
+  testParquetAnalysis duck
   unless (← duck.execute "SELECT CAST(? AS BIGINT) + 1 AS answer, ? AS label"
       #[.integer 41, .text "ok"]) == #[#[.integer 42, .text "ok"]] do
     throw (IO.userError "DuckDB FFI must bind parameters and return typed results")

@@ -31,9 +31,8 @@ For definitions and classifications of project, web, and Lean terminology, see t
   [lean-toolchain](lean-toolchain): **Lean 4.35.0**.
 - Linux with a C compiler, SQLite and libwebsockets development libraries. On Debian/Ubuntu:
   `sudo apt-get install build-essential libsqlite3-dev libwebsockets-dev`.
-- To use the `/parquet/` example, install the [DuckDB CLI](https://duckdb.org/install/)
-  and make the `duckdb` command available on `PATH`. The `/parquet-ffi/` example
-  additionally needs `libduckdb.so` in `/usr/local/lib` and `duckdb.h` in
+- The server and `lake test` require the [DuckDB CLI](https://duckdb.org/install/)
+  on `PATH`. Building also needs `libduckdb.so` in `/usr/local/lib` and `duckdb.h` in
   `/usr/local/include` (the Dev Container installs both).
 
 ## VS Code Dev Container
@@ -77,15 +76,12 @@ Stop it with Ctrl+C.
 | `GET /` | Index of the feature pages |
 | `GET /sqlite/` | MapleSQL-generated queries executed against SQLite, with user data |
 | `GET /sqlite/users` | SQLite users example |
-| `GET /parquet/` | Add and update sales in `data/sales.parquet` through the DuckDB CLI; view the rows and city totals |
-| `POST /parquet/add` | Add a sales row to the persistent Parquet file (CLI backend) |
-| `POST /parquet/update` | Update a sales row in the persistent Parquet file (CLI backend) |
-| `GET /parquet-ffi/` | The same Parquet sales data served through the in-process DuckDB C API |
-| `POST /parquet-ffi/add` | Add a sales row through the DuckDB C API backend |
-| `POST /parquet-ffi/update` | Update a sales row through the DuckDB C API backend |
-| `GET /parquet-dataset/` | Lean Dataset operations on a separate `data/sales-dataset.parquet` file |
-| `POST /parquet-dataset/add` | Add a sales row through the typed Dataset API |
-| `POST /parquet-dataset/update` | Update a sales row through the typed Dataset API |
+| `GET /parquet/` | Analyze the shared Parquet snapshot using the DuckDB CLI |
+| `GET /parquet-ffi/` | Analyze the same snapshot using the in-process DuckDB C API |
+| `GET /parquet-dataset/` | Analyze the same snapshot using Lean Dataset operations |
+| `POST /parquet/add`, `/parquet/update` | Legacy CLI sales mutations on `data/sales.parquet` |
+| `POST /parquet-ffi/add`, `/parquet-ffi/update` | Legacy C API sales mutations on `data/sales.parquet` |
+| `POST /parquet-dataset/add`, `/parquet-dataset/update` | Legacy Dataset sales mutations on `data/sales-dataset.parquet` |
 | `GET /templates/` | HTML template examples index |
 | `GET /templates/lean-html` | lean-html template example |
 | `GET /board/` | SQLite-backed bulletin board page |
@@ -136,15 +132,20 @@ Failed database requests return HTTP 500 without exposing SQLite error details.
 The shared request counter and database connection are protected by mutexes,
 while the standard HTTP server handles connections asynchronously.
 Dynamic responses disable caching.
-The `/parquet-dataset/` sample uses an ordered runtime schema, explicit NULL
-handling, and a typed sales-column schema. DuckDB performs Parquet I/O and
-type conversion; filtering, appending, grouping, and totals run in Lean.
-Supported Parquet result types are BOOLEAN, INTEGER, BIGINT, and VARCHAR;
+The three Parquet pages analyze the same `data/sales-analysis.parquet` snapshot,
+created on first startup and never modified by the analysis pages or legacy
+mutation routes. They reject NULL city or amount, filter amounts >= 1000, group
+by city, and show the top 10 by revenue descending and city ascending. Revenue
+uses Int32 and overflow is an error. The CLI and C API execute the same SQL;
+the Dataset version performs selection, NULL checks, filtering, grouping,
+sorting, and limiting in Lean after DuckDB reads the file.
+The Dataset reader supports BOOLEAN, INTEGER, BIGINT, and VARCHAR;
 other logical types (including DATE and floating point) fail explicitly.
 DuckDB's C API does not expose Parquet nullability through this result path, so
-read columns are conservatively nullable and the sales adapter explicitly
-checks completeness before using its non-nullable typed schema. Dataset pages
-load the whole file into memory and do not claim large-file scalability.
+read columns are conservatively nullable and the analysis explicitly checks
+completeness. The Dataset version loads the whole file into memory and does not
+claim large-file scalability. The older POST endpoints remain available for
+compatibility but operate on separate files and are not linked from these pages.
 The chat uses libwebsockets through a native C bridge, with Lean JSON validation.
 Messages and recent history travel over WebSocket, not HTTP polling or POST.
 Open `/chat/` in two tabs to try it. A loopback-only ephemeral WebSocket port is

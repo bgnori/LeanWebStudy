@@ -36,10 +36,12 @@ DuckDB C APIのこの結果経路はParquet列のNULL可否を公開しないた
 
 [Dataset/Sales.lean](../../LeanWebStudy/Dataset/Sales.lean) は売上用の固定列スキーマを宣言し、
 汎用Datasetとの境界で列名・型・NULL可否・余分な列を照合する。入力列の順序は名前で対応し、
-型付き表から戻すときも元の列順を保持する。売上ページは
-[`/parquet-dataset/`](../../Pages/parquet-dataset/index.lean) と専用ファイル
-`data/sales-dataset.parquet` を使い、既存のCLI版・C API版とは分離する。
-読込後に各売上列へ明示的なrequireNonNullを行い、一覧・都市別集計・追加・更新をLean Datasetで処理する。
+型付き表から戻すときも元の列順を保持する。現在の
+[`/parquet-dataset/`](../../Pages/parquet-dataset/index.lean) は分析用途を評価するため、
+CLI版・C API版と同じ `data/sales-analysis.parquet` を読み、cityとamountの選択・欠損検査、
+金額1000以上のfilter、都市別count/sum、合計降順・都市名昇順の上位10件をLean Datasetで処理する。
+両列のNULLとInt32 sumのoverflowはエラーとする。旧追加・更新APIは互換性のため残し、
+別の `data/sales-dataset.parquet` を使うが、分析画面からは操作しない。
 TMD API互換を目標とせず、別実装との相互運用比較もこのMVPでは未実施である。
 
 ## 実装案

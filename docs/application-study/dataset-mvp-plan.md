@@ -60,6 +60,11 @@ Phase 3のParquet変換は両方の契約が固まるまで開始しない。合
 
 ## 実装状況（2026-12-01）
 
+後続の分析サンプルへの変更: ３方式の画面は共通の `data/sales-analysis.parquet` を読み、
+NULL検査、金額1000以上のfilter、都市別count/sum、合計降順・都市名昇順の上位10件を比較する。
+旧追加・更新APIとそのデータは互換性のため残すが、分析画面からは操作しない。
+以下はMVP実装時点の記録である。
+
 Phase 0の推奨契約を実装の基準として採用した。Phase 1–5はDatasetコア、型付きDuckDB FFI、
 Parquetアダプター、表操作、専用売上ページとルートまで実装した。
 Phase 6の自動検査は`lake test`と`lake build leanwebstudy`で実施し、

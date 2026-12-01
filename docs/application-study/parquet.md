@@ -91,11 +91,14 @@ Parquetの例はそのSQLiteブリッジに統合せず、独立したParquetモ
 CLI実行、出力の解析、DuckDBのエラーをそのモジュールに集約すれば、
 後からC APIを試す際の変更範囲を限定できる。
 
-サンプルは [`/parquet/`](../../Pages/parquet/index.lean) に実装した。
-`data/sales.parquet` に架空の売上行を保存し、ページから追加・更新できる。
-ファイルがない初回起動時には4行の初期データを作成し、変更はサーバー再起動後も保持される。
-更新では同じディレクトリに新しいParquetファイルを作成してから置き換える。
-DuckDB CLIが `PATH` にない場合、初期化やページの実行はエラーになる。
+[`/parquet/`](../../Pages/parquet/index.lean)、
+[`/parquet-ffi/`](../../Pages/parquet-ffi/index.lean)、
+[`/parquet-dataset/`](../../Pages/parquet-dataset/index.lean) は、共通の分析用スナップショット
+`data/sales-analysis.parquet` を読み取る。存在しない場合は初回起動時に架空のデータを作る。
+３方式とも都市・金額のNULLを拒否し、金額1000以上の売上を都市別にcount/sumして、
+合計降順・都市名昇順の上位10件を表示する。合計のInt32 overflowはエラーとする。
+既存の追加・更新APIは互換性のため残し、従来の別ファイルを使用する。
+DuckDB CLIが `PATH` にない場合、初期化やCLIページの実行はエラーになる。
 
 同じデータ・同じ画面に対するC API版を [`/parquet-ffi/`](../../Pages/parquet-ffi/index.lean) に実装した
 （チャットが同じ画面を複数の通信方式で提供しているのと同じ構成）。
@@ -111,7 +114,7 @@ CLI版との違いは次のとおり。
 - ページ（別プロセスのワーカー）はFFIを呼ばず、サーバーが読んだデータを
   ページコンテキスト経由で受け取る。
 
-両バックエンドは同じ `Std.Mutex` で直列化され、同じファイルを安全に共有する。
+分析画面はスナップショットを変更しない。旧更新APIの操作は同じ `Std.Mutex` で直列化される。
 C API版には `/usr/local/lib/libduckdb.so` と `/usr/local/include/duckdb.h` が必要で、
 Dev Containerはどちらも導入済みである。
 

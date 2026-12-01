@@ -3,3 +3,5 @@ __pycache__/
 /reports/
 /data/sales.parquet
 /data/sales.parquet.next
+/data/sales-analysis.parquet
+/data/sales-analysis.parquet.next

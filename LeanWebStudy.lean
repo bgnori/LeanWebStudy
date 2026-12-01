@@ -485,21 +485,17 @@ def WebHandler.servePage (self : WebHandler) (path : String) : IO Lithe.Response
           shopOrders := (← self.shopOrders products).reverse }
       context := shopContext
     if path == "/parquet-ffi" || path == "/parquet-ffi/" then
-      let (sales, totals) ← self.parquet.atomically do
+      let totals ← self.parquet.atomically do
         let connection ← get
-        pure (← ParquetFFI.allSales connection, ← ParquetFFI.salesByCity connection)
+        ParquetFFI.analyzeFile connection Parquet.analysisFile
       context := { context with
-        parquetSales := sales.map fun sale =>
-          { id := sale.id, city := sale.city, amount := sale.amount }
         parquetTotals := totals.map fun total =>
           { city := total.city, orders := total.orders, revenue := total.revenue } }
     if path == "/parquet-dataset" || path == "/parquet-dataset/" then
-      let (sales, totals) ← self.parquet.atomically do
+      let totals ← self.parquet.atomically do
         let connection ← get
-        pure (← Dataset.Sales.allSales connection, ← Dataset.Sales.salesByCity connection)
+        Dataset.Sales.analyzeFile connection Parquet.analysisFile
       context := { context with
-        parquetSales := sales.map fun sale =>
-          { id := sale.id, city := sale.city, amount := sale.amount }
         parquetTotals := totals.map fun total =>
           { city := total.city, orders := total.orders, revenue := total.revenue } }
     let html <- DevPages.render source context
