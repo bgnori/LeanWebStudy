@@ -11,10 +11,6 @@ ParquetはTMDが扱う複数の入出力形式の一つで、Parquet向けのAPI
 として提供される。Leanで同種の機能を作る場合、Parquetの読み書きだけでなく、
 メモリー上のDataset表現とデータ操作の範囲を決める必要がある。
 
-MapleSQLはSQL文を組み立てるライブラリーであり、表データのメモリー表現や
-DataFrame操作を提供するものではない。したがって、MapleSQLを拡張するより、
-Dataset APIとParquetバックエンドを分離して設計するのが自然である。
-
 このリポジトリにはDuckDB CLI版とC API版のParquetサンプルがある。
 [ParquetFFI.lean](../../LeanWebStudy/ParquetFFI.lean) はDuckDBでSQLを実行し、
 結果をLeanの行配列へ変換する既存の足場になるが、現状の値型は文字列と整数に限られる。
@@ -50,29 +46,75 @@ Dataset APIとParquetバックエンドを分離して設計するのが自然�
 日付時刻、Decimal、辞書エンコード、圧縮、ネスト構造等を加えるほど、独自実装とFFIの
 見積もりは上がる。TMDの全API・全データ型との互換性を求める場合は、いずれの最初の範囲にも含まれない。
 
+## A案でどこまでTMDを参考にするか
+
+TMDはParquet専用ではない。公式の[Getting Started](https://techascent.github.io/tech.ml.dataset/000-getting-started.html)
+だけでも、複数形式の入出力、列の選択・フィルター、派生列、グループ化、Datasetの連結・結合、
+日時や多様な数値型が紹介されている。TMDの関数を名前ごと移植するのではなく、Lean側で必要な
+利用場面を決め、その範囲の**データ型・操作の意味・ファイル相互運用**を参考にするべきである。
+
+特に次の二つは別の目標として扱う。
+
+- **TMD風の利用体験**: Leanらしい型とAPIで、列指向データを扱う共通操作を提供する。
+- **TMD互換**: TMDと同じ入力、型変換、欠損値、各操作の細部まで同じ結果を保証する。
+
+前者は段階的に実装できる。後者はClojureの動的な値やTMD固有の欠損・推論規則まで再現する必要があり、
+API名を似せるだけでは達成できない。本提案では完全互換を目標にしない。
+
+### サポート範囲の選択肢
+
+| 範囲 | データ型・I/O | 操作 | メリット | トレードオフ・非対象 | 概算 |
+|---|---|---|---|---|---:|
+| **1. Parquetの汎用コア（最初のMVP）** | 順序付きスキーマと列。Bool、Int64、Float64、Stringを基本型とし、各列のNULL可否を記録する。Parquetのみ。 | Datasetの構築、列選択・名前変更・削除、型付き条件式によるfilter、派生列、group-byのcount/sum/min/max/mean、sort/limit。 | 現在の売上専用処理を越え、別のフラットなParquet表にも使える。ParquetとDuckDBの既存機能を使い、範囲を明確に保てる。 | join、行連結、CSV等の他形式、型推論、統計分析ライブラリー、ネスト列は対象外。全件をLeanへ取り込む方式なら大きなデータに不向き。**TMD全般の代替ではなく、Parquet向けの小さな表操作API**である。 | **2–4週** |
+| **2. 日常分析のコア（推奨する中期目標）** | 範囲1に加え、Date/Timestamp、Decimalなど実データで必要な型を明示して追加。ParquetとCSVを対象にする。型推論は対象列・失敗時動作を制限して提供する。 | 範囲1に加え、行方向のconcat、inner/left join、明示的な型変換、null-aware集計、表計算向けの基本統計。列選択・条件のParquet読み込み時のpushdownと、バッチ処理を含める。 | TMDの基本的な表操作のうち、実務で頻出する部分をカバーする。Parquet以外からの取り込みや複数表の結合ができ、サンプルから再利用ライブラリーへ進みやすい。 | 対応型・演算子を増やすたびにDuckDBとの型対応、Leanへの変換、overflow・NULL規則、相互運用テストが増える。任意Lean関数を列演算に渡すAPIはDuckDBへpushdownできないため、式DSLに限定する必要がある。 | **合計6–10週程度** |
+| **3. TMDの広い機能群を追う** | CSV/TSV/JSON/Arrow等の複数形式、より広い数値・日時・UUID・カテゴリ型、パース失敗や欠損の詳細な扱いを継続的に拡張する。 | 広いjoin・reshape・統計・列変換API、ファイル形式ごとのオプション、ストリーミングや大規模データ処理などを順次追加する。 | 対象を限定した分析アプリ群では、TMDに近い利便性を得られる可能性がある。利用者の具体的な要望を取り込みやすい。 | TMDの機能・仕様変更への追随と、形式・型・操作の組み合わせテストが継続コストになる。Lean APIとClojure APIの意味差も残るため、「TMD互換」と呼べる保証にはならない。全機能の完了条件が曖昧になりやすい。 | **数人月以上。全互換は上限を見積もりにくい** |
+
+概算は1人が既存のDuckDB FFIを利用する場合の目安で、範囲1から範囲2へ進む場合の累計を示す。
+テストデータ、対象形式、配布要件、DuckDBの型変換範囲によって変わる。範囲3は「TMD全体を移植する」
+見積もりではなく、使う機能を継続的に選び取る場合の規模感である。
+
+### 推奨する境界
+
+まず **範囲1をMVPとして実装し、実データの要求が確認できてから範囲2へ拡張する**。
+ただし、MVPの時点で次の契約を固定しておく。
+
+- Datasetは列順・列名・型・NULL可否・行数が検査された値とする。動的なスキーマを扱うので、
+  すべての列名や列型がコンパイル時に分かるという意味の静的型安全性は約束しない。
+- 列データはBool、符号付きInt64、Float64、Stringから始め、NULLは値の代替値で表さず明示する。
+  Date/Timestamp、Decimal、Binary、List/Struct等は要件が出た時点で個別に追加する。
+- 演算は任意のLean関数ではなく、比較・論理演算・算術・集約を表す限定的な式型で表現する。
+  これによりDuckDBへのSQL変換やParquet列のpushdownが可能な範囲を明示できる。
+- NULLを含むfilter、count（全行か非NULL行か）、sumの空入力、整数overflow、型変換失敗の規則を決める。
+  SQL、TMD、Leanの暗黙の規則に任せない。たとえばmeanの戻り型やNULL値の扱いも契約に含める。
+- 初期の入出力はParquetに限定し、対応する論理型・圧縮・ネストの範囲をテストで定義する。
+  CSVやJSONの拡張子自動判別、TMDのparser-fn相当、全形式共通の推論は含めない。
+- DuckDBの実行・ファイルI/Oと、LeanのDataset契約を別モジュールに分ける。
+  ただしDuckDBを使う以上、式の実行結果やNULL規則がバックエンドに影響される点は文書化し、
+  外部実装との適合テストで契約を守る。
+
+この段階分けなら、範囲1だけでもParquet上の基本的な表操作を再利用できる一方、
+TMDの広い機能群を最初から抱え込まずに済む。ライブラリーとして複数の業務データを扱う計画が
+確定している場合は、範囲2を初期目標にする選択肢もある。
+
 ## 推奨する進め方
 
-まず **A. Lean API + DuckDB** で、TMDと同じ「列単位で扱う」利用感を持つ小さなAPIを作る。
-最初からTMDのAPIを模倣せず、サンプルで必要な機能に絞る。
+範囲1を進める場合は、次の順で実装する。
 
-1. **Datasetの契約を決める。** 列名・列順・型・NULL・行数を表すスキーマとデータを定義する。
-   列長の不一致や型変換失敗を暗黙に埋めず、エラーとして返す。
-2. **小さな操作集合を実装する。** Parquetからの読み込み、列選択、条件フィルター、グループ集計、
-   Parquetへの書き出しを例にする。APIはSQL文字列やDuckDBの生の結果型を外へ漏らさない。
-3. **データ量の境界を明示する。** 小規模サンプルはLeanの配列へ読み込んでよいが、
-   大きなファイルでは全件コピーが制約になる。必要になったらバッチ／ストリームAPIや
-   DuckDB内での射影・フィルター・集計を追加し、実測で判断する。
-4. **外部実装との往復テストを行う。** DuckDBで作成・読込したファイルを他のParquet実装でも確認し、
-   型・NULL・列順・空表・エラーケースを検証する。対応範囲はテスト済みのものとして明記する。
-5. **バックエンド差し替えの必要性を再評価する。** DuckDB依存をなくす要件、ゼロコピー要件、
-   特定の列形式への低レベル制御が具体化した場合に、Arrow FFIまたはLeanネイティブ実装を比較する。
+1. **契約と値型を定義する。** スキーマ検査、NULL、overflow、型変換エラーの規則をテストする。
+2. **Parquet I/OをDataset型に接続する。** DuckDBの結果型を検査して変換し、未対応型は失敗として返す。
+3. **式型と基本操作を加える。** select/filter/derived column/group-byを実装し、SQL文字列とDuckDB固有の
+   行型を公開APIへ漏らさない。
+4. **相互運用テストを作る。** 型・NULL・列順・空表・不正入力を確認し、対応範囲のParquetを
+   DuckDBとTMD（tech.ml.dataset）等で相互に読み書きして値とスキーマを比較する。
+5. **範囲2への要望を測る。** join、CSV、日付等を実際の利用要件に基づいて追加し、各機能の工数を再見積もりする。
 
 初期APIの概念例:
 
 ```text
 Dataset.readParquet : FilePath → IO Dataset
 Dataset.select      : Dataset → Array ColumnName → Except Error Dataset
-Dataset.filter      : Dataset → ColumnName → Predicate → Except Error Dataset
+Dataset.filter      : Dataset → Predicate → Except Error Dataset
+Dataset.withColumn  : Dataset → ColumnName → Expr → Except Error Dataset
 Dataset.groupBy     : Dataset → Array ColumnName → Array Aggregate → IO Dataset
 Dataset.writeParquet: Dataset → FilePath → IO Unit
 ```
@@ -94,7 +136,7 @@ I/Oと大規模処理はDuckDBへ委譲する方が費用対効果が高い。TM
 
 ## 参考資料
 
-- [tech.ml.dataset: Getting Started](https://techascent.github.io/tech.ml.dataset/000-getting-started.html) — Datasetの列指向表現、読み書き、フィルター、集計の概観。
+- [tech.ml.dataset: Getting Started](https://techascent.github.io/tech.ml.dataset/000-getting-started.html) — Datasetの列指向表現、読み書き、フィルター、派生列、group-by、concat、join、型の概観。
 - [tech.ml.dataset: Parquet API](https://techascent.github.io/tech.ml.dataset/tech.v3.libs.parquet.html) — Parquet読書きAPIとドキュメント上のサポート型。
 - [techascent/tech.parquet](https://github.com/techascent/tech.parquet) — TMD向けParquetバインディングと、バッチ単位の書き出し例。
 - [Apache Arrow C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html) — ArrowデータのC ABI連携仕様。ParquetファイルI/O実装そのものではない。
