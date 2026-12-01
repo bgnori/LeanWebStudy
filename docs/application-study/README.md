@@ -17,8 +17,8 @@ Std HTTP・Lithe、HTML生成、SQLite・MapleSQL、動的ページ更新、
 | 用語を確認する | [用語集](./glossary.md) |
 | 保存・再読み込み・DB変更の反映を理解する | [モジュール更新の調査](./module-reload.md) |
 | Parquetの利用方式とCLIからC APIへの移行を検討する | [Parquet方式の調査](./parquet.md) |
-| Leanでtech.ml.dataset相当の表操作を実装する案を比較する | [Dataset実装案](./dataset.md) |
-| Dataset汎用コアMVPの実装工程を確認する | [作業計画](./dataset-mvp-plan.md) |
+| LeanからDuckDBの分析を記述し、入力・結果を検証する方針を確認する | [Datasetの現行方針](./dataset.md) |
+| 以前のDataset実装案・MVP計画を確認する | [当初の実装案](./archive/dataset-original-design.md) / [MVP作業計画](./archive/dataset-mvp-plan.md)（アーカイブ） |
 | チャット・Pongを使い、WebSocketとSSEを比較する | [通信方式の選定と使い方](./websocket-chat.md) |
 | なぜStd拡張の研究へ派生したかを知る | [リスク・コスト分析](./websocket-risk-return-report.md) |
 

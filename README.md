@@ -146,6 +146,9 @@ read columns are conservatively nullable and the analysis explicitly checks
 completeness. The Dataset version loads the whole file into memory and does not
 claim large-file scalability. The older POST endpoints remain available for
 compatibility but operate on separate files and are not linked from these pages.
+The [current Dataset direction](docs/application-study/dataset.md) is to let
+DuckDB execute analysis while Lean describes it and validates input and result
+types. This is a future direction, not a description of the current Dataset page.
 The chat uses libwebsockets through a native C bridge, with Lean JSON validation.
 Messages and recent history travel over WebSocket, not HTTP polling or POST.
 Open `/chat/` in two tabs to try it. A loopback-only ephemeral WebSocket port is
