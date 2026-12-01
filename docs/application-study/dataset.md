@@ -18,6 +18,30 @@ ParquetはTMDが扱う複数の入出力形式の一つで、Parquet向けのAPI
 結果をLeanの行配列へ変換する既存の足場になるが、現状の値型は文字列と整数に限られる。
 これ自体をTMD相当の汎用Dataset APIと見なすことはできない。
 
+## 範囲1 MVPの実装
+
+[Dataset.lean](../../LeanWebStudy/Dataset.lean) は順序付きSchema、Field、Bool/Int32/Int64/Stringの列、
+NULL可否、行数を持つDatasetを定義し、構築時に列名・型・範囲・列長・NULL制約を検証する。
+列選択・rename・drop、makeNullable・requireNonNull・dropMissing、二値filter、算術派生列、
+sort/limit、明示的なNULL方針を持つcount/sum/min/max、列名で整列する行追加を提供する。
+整数演算・sumは対象型の各段階でoverflowを検出する。グループキーは非nullable列に限定し、
+sortではNULLを方向によらず末尾に置く。
+
+[Dataset/DuckDB.lean](../../LeanWebStudy/Dataset/DuckDB.lean) と
+[native/duckdb.c](../../native/duckdb.c) は、既存ParquetFFI APIを変更せずDataset用の型付きFFIを追加する。
+結果名・型・NULL値をLeanへ返し、値の入力はBool/Int32/Int64/String/NULLのバインドを使う。
+Parquetの対応型はBOOLEAN、INTEGER、BIGINT、VARCHARに限定し、DATEや浮動小数等は明示的に拒否する。
+DuckDB C APIのこの結果経路はParquet列のNULL可否を公開しないため、読込時は全列をnullableとして扱う。
+ファイル書戻しは型付き値を別ファイルへ書いてから置換する。全件をLeanへ読み込むため大容量向けではない。
+
+[Dataset/Sales.lean](../../LeanWebStudy/Dataset/Sales.lean) は売上用の固定列スキーマを宣言し、
+汎用Datasetとの境界で列名・型・NULL可否・余分な列を照合する。入力列の順序は名前で対応し、
+型付き表から戻すときも元の列順を保持する。売上ページは
+[`/parquet-dataset/`](../../Pages/parquet-dataset/index.lean) と専用ファイル
+`data/sales-dataset.parquet` を使い、既存のCLI版・C API版とは分離する。
+読込後に各売上列へ明示的なrequireNonNullを行い、一覧・都市別集計・追加・更新をLean Datasetで処理する。
+TMD API互換を目標とせず、別実装との相互運用比較もこのMVPでは未実施である。
+
 ## 実装案
 
 | 案 | 概要 | メリット | デメリット・リスク |

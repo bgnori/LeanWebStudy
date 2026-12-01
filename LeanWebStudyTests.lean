@@ -54,6 +54,196 @@ def queryMatches (requestId : Nat) : Bool :=
   | .ok _ => false
   | .error _ => true
 
+open LeanWebStudy.Dataset
+
+def datasetTestSchema : Schema := { fields := #[
+  { name := "id", type := .int32, nullable := false },
+  { name := "note", type := .string, nullable := true }] }
+
+def datasetTest : Except String Dataset :=
+  Dataset.fromRows datasetTestSchema #[
+    #[some (.int32 1), some (.string "first")],
+    #[some (.int32 2), none],
+    #[some (.int32 3), some (.string "last")]]
+
+def datasetRowEquals (result : Except String (Array (Option Value)))
+    (expected : Array (Option Value)) : Bool :=
+  match result with
+  | .ok row => row == expected
+  | .error _ => false
+
+def datasetDropMissingTest : Bool := match datasetTest with
+  | .ok dataset =>
+    dataset.rowCount == 3 &&
+      match dataset.dropMissing "note" with
+      | .ok dropped =>
+        dropped.rowCount == 2 &&
+          dropped.schema.fields[1]?.map Field.nullable == some false &&
+          datasetRowEquals (dropped.row 1) #[some (.int32 3), some (.string "last")]
+      | .error _ => false
+  | .error _ => false
+
+def datasetNullFilterTest : Bool := match datasetTest with
+  | .ok dataset =>
+    match dataset.filter (.isNull "note") with
+    | .ok filtered =>
+      filtered.rowCount == 1 &&
+        datasetRowEquals (filtered.row 0) #[some (.int32 2), none] &&
+        dataset.rowCount == 3
+    | .error _ => false
+  | .error _ => false
+
+def datasetNullableCompareRejectTest : Bool := match datasetTest with
+  | .ok dataset =>
+    match dataset.filter (.equal (.column "note") (.literal (.string "first"))) with
+    | .ok _ => false
+    | .error _ => true
+  | .error _ => false
+
+def datasetNullableGroupKeyRejectTest : Bool := match datasetTest with
+  | .ok dataset =>
+    match dataset.groupBy #["note"] #[{
+      name := "n", kind := .countRows }] with
+    | .ok _ => false
+    | .error _ => true
+  | .error _ => false
+
+def datasetRequireNonNullTest : Bool := match datasetTest with
+  | .ok dataset =>
+    match dataset.requireNonNull "note" with
+    | .ok _ => false
+    | .error _ => true
+  | .error _ => false
+
+def datasetAppendAlignmentTest : Bool := match datasetTest with
+  | .ok dataset =>
+    let reordered := Dataset.fromRows
+      { fields := #[datasetTestSchema.fields[1]!, datasetTestSchema.fields[0]!] } #[
+        #[some (.string "new"), some (.int32 4)]]
+    match reordered with
+    | .error _ => false
+    | .ok appended =>
+      match dataset.appendRows appended with
+      | .ok result =>
+        result.rowCount == 4 &&
+          datasetRowEquals (result.row 3) #[some (.int32 4), some (.string "new")]
+      | .error _ => false
+  | .error _ => false
+
+def datasetEmptyValidationTest : Bool := match Dataset.empty datasetTestSchema with
+  | .ok empty =>
+    match empty.filter (.equal (.column "note") (.literal (.string "x"))) with
+    | .ok _ => false
+    | .error _ => true
+  | .error _ => false
+
+def datasetSortTest : Bool := match Dataset.fromRows datasetTestSchema #[
+    #[some (.int32 2), none],
+    #[some (.int32 1), some (.string "z")],
+    #[some (.int32 3), some (.string "a")]] with
+  | .error _ => false
+  | .ok dataset =>
+    match dataset.sort "note" false with
+    | .error _ => false
+    | .ok sorted =>
+      datasetRowEquals (sorted.row 0) #[some (.int32 1), some (.string "z")] &&
+        datasetRowEquals (sorted.row 2) #[some (.int32 2), none]
+
+def datasetMultiKeySortTest : Bool := match Dataset.fromRows
+    { fields := #[
+      { name := "city", type := .string, nullable := false },
+      { name := "amount", type := .int32, nullable := false }] }
+    #[#[some (.string "B"), some (.int32 1)],
+      #[some (.string "A"), some (.int32 2)],
+      #[some (.string "A"), some (.int32 1)]] with
+  | .error _ => false
+  | .ok dataset =>
+    match dataset.sortBy #[{ name := "city" }, { name := "amount" }] with
+    | .error _ => false
+    | .ok sorted =>
+      datasetRowEquals (sorted.row 0) #[some (.string "A"), some (.int32 1)] &&
+        datasetRowEquals (sorted.row 1) #[some (.string "A"), some (.int32 2)] &&
+        datasetRowEquals (sorted.row 2) #[some (.string "B"), some (.int32 1)] &&
+        match dataset.sortBy #[] with
+        | .ok _ => false
+        | .error _ => true
+
+def datasetGroupSchema : Schema := { fields := #[
+  { name := "group", type := .string, nullable := false },
+  { name := "amount", type := .int32, nullable := true }] }
+
+def allNullGroupTest : Bool := match Dataset.fromRows datasetGroupSchema #[
+    #[some (.string "a"), none],
+    #[some (.string "a"), none]] with
+  | .error _ => false
+  | .ok dataset =>
+    match dataset.groupBy #["group"] #[
+      { name := "rows", kind := .countRows },
+      { name := "present", kind := .countValues, column := some "amount" },
+      { name := "total", kind := .sum, column := some "amount",
+        nullPolicy := some .ignore }] with
+    | .error _ => false
+    | .ok grouped =>
+      grouped.rowCount == 1 &&
+        datasetRowEquals (grouped.row 0) #[
+          some (.string "a"), some (.int64 2), some (.int64 0), none]
+
+def rejectNullAggregateTest : Bool := match Dataset.fromRows datasetGroupSchema #[
+    #[some (.string "a"), none]] with
+  | .error _ => false
+  | .ok dataset =>
+    match dataset.groupBy #["group"] #[{
+      name := "total", kind := .sum, column := some "amount",
+      nullPolicy := some .reject }] with
+    | .ok _ => false
+    | .error _ => true
+
+def int32SumOverflowTest (values : Array Int) : Bool :=
+  match Dataset.fromRows
+      { fields := #[
+        { name := "group", type := .bool, nullable := false },
+        { name := "amount", type := .int32, nullable := false }] }
+      (values.map fun value => #[some (.bool true), some (.int32 value)]) with
+  | .error _ => false
+  | .ok dataset =>
+    match dataset.groupBy #["group"] #[{
+      name := "total", kind := .sum, column := some "amount",
+      nullPolicy := some .reject }] with
+    | .error _ => true
+    | .ok _ => false
+
+def typedSalesTestSchema : Schema := { fields := #[
+  { name := "city", type := .string, nullable := false },
+  { name := "amount", type := .int32, nullable := false },
+  { name := "id", type := .int32, nullable := false }] }
+
+def typedSalesRoundTripTest : Bool := match Dataset.fromRows typedSalesTestSchema #[#[
+    some (.string "東京"), some (.int32 1200), some (.int32 1)]] with
+  | .error _ => false
+  | .ok dataset =>
+    match Dataset.Sales.fromDataset dataset with
+    | .error _ => false
+    | .ok table =>
+      table.columnOrder == #["city", "amount", "id"] &&
+        match Dataset.Sales.toDataset table with
+        | .error _ => false
+        | .ok restored =>
+          restored.schema.fields.map Field.name == #["city", "amount", "id"] &&
+            datasetRowEquals (restored.row 0) #[
+              some (.string "東京"), some (.int32 1200), some (.int32 1)]
+
+def typedSalesRejectsMismatchTest : Bool := match Dataset.fromRows
+    { fields := #[
+      { name := "id", type := .int64, nullable := false },
+      { name := "city", type := .string, nullable := false },
+      { name := "amount", type := .int32, nullable := false }] }
+    #[#[some (.int64 1), some (.string "東京"), some (.int32 10)]] with
+  | .error _ => false
+  | .ok dataset =>
+    match Dataset.Sales.fromDataset dataset with
+    | .ok _ => false
+    | .error _ => true
+
 #guard (Chat.response 1
   "{\"type\":\"message\",\"requestId\":\"test\",\"author\":\" Ada \",\"message\":\"Hi\"}".toUTF8).1
 #guard !(Chat.response 1 "{}".toUTF8).1
@@ -137,6 +327,15 @@ def expectFailure (action : IO α) (message : String) : IO Unit := do
   | none => throw (IO.userError s!"Expected failure: {message}")
 
 def main : IO Unit := do
+  unless datasetDropMissingTest && datasetNullFilterTest &&
+      datasetNullableCompareRejectTest && datasetNullableGroupKeyRejectTest &&
+      datasetRequireNonNullTest && datasetAppendAlignmentTest &&
+      datasetEmptyValidationTest && datasetSortTest && datasetMultiKeySortTest &&
+      allNullGroupTest && rejectNullAggregateTest &&
+      int32SumOverflowTest #[2147483647, 1, -1] &&
+      !(int32SumOverflowTest #[2147483647, -1, 1]) &&
+      typedSalesRoundTripTest && typedSalesRejectsMismatchTest do
+    throw (IO.userError "Dataset boundary and typed-schema contract tests failed")
   let testProduct : Page.ShopProduct := {
     slug := "test", name := "Test", category := "Demo", price := 100,
     art := "x", kind := "test", badge := "NEW", description := "Description",
@@ -363,5 +562,82 @@ def main : IO Unit := do
   unless (← duck.execute "SELECT 1 AS id UNION ALL SELECT 2 ORDER BY id") ==
       #[#[.integer 1], #[.integer 2]] do
     throw (IO.userError "DuckDB FFI must return every result row in order")
+  let typedResult ← Dataset.DuckDB.executeDataset duck
+    ("SELECT TRUE AS flag, CAST(-2147483648 AS INTEGER) AS small, " ++
+      "CAST(9223372036854775807 AS BIGINT) AS large, " ++
+      "CAST(NULL AS VARCHAR) AS missing")
+  unless typedResult.columns.map Dataset.DuckDB.ColumnInfo.type ==
+      #[.bool, .int32, .int64, .string] &&
+      typedResult.columns.all Dataset.DuckDB.ColumnInfo.nullable &&
+      typedResult.rows == #[#[
+        some (.bool true), some (.int32 (-2147483648)),
+        some (.int64 9223372036854775807), none]] do
+    throw (IO.userError "DuckDB Dataset FFI must preserve type widths and NULL cells")
+  let nulText := "before" ++ String.singleton (Char.ofNat 0) ++ "after"
+  let nulResult ← Dataset.DuckDB.executeDataset duck
+    "SELECT decode(from_hex('6265666f7265006166746572')) AS text"
+  unless nulResult.rows == #[#[some (.string nulText)]] do
+    throw (IO.userError "DuckDB Dataset FFI must preserve embedded NUL bytes in strings")
+  let boundDatasetResult ← Dataset.DuckDB.executeDataset duck
+    ("SELECT ?::BOOLEAN AS flag, ?::INTEGER AS small, ?::BIGINT AS large, " ++
+      "?::VARCHAR AS text, ?::VARCHAR AS missing")
+    #[some (.bool true), some (.int32 (-2147483648)),
+      some (.int64 9223372036854775807), some (.string nulText), none]
+  unless boundDatasetResult.rows == #[#[
+      some (.bool true), some (.int32 (-2147483648)),
+      some (.int64 9223372036854775807), some (.string nulText), none]] do
+    throw (IO.userError "DuckDB Dataset FFI must bind typed values and NULL safely")
+  expectFailure (Dataset.DuckDB.executeDataset duck "SELECT ?::INTEGER" #[])
+    "parameter count mismatch"
+  expectFailure (Dataset.DuckDB.executeDataset duck "SELECT 1" #[some (.int32 2147483648)])
+    "outside its signed range"
+  expectFailure (Dataset.DuckDB.executeDataset duck "SELECT 1.5 AS unsupported")
+    "Unsupported DuckDB Dataset type"
+  expectFailure (Dataset.DuckDB.executeDataset duck
+    "SELECT DATE '2020-01-01' AS unsupported") "Unsupported DuckDB Dataset type"
+  expectFailure (Dataset.DuckDB.executeDataset duck "SELECT * FROM missing_dataset_table")
+    "missing_dataset_table"
+  let afterDatasetFailure ← Dataset.DuckDB.executeDataset duck
+    "SELECT CAST(4 AS INTEGER) AS id"
+  unless afterDatasetFailure.rows == #[#[some (.int32 4)]] do
+    throw (IO.userError "DuckDB Dataset connection must remain usable after failures")
+  let roundTripFile := System.FilePath.mk ".dataset-ffi-test.parquet"
+  let roundTripText := "quote '" ++ String.singleton (Char.ofNat 0) ++ " preserved"
+  let roundTripSchema : Schema := { fields := #[
+    { name := "flag", type := .bool, nullable := true },
+    { name := "small", type := .int32, nullable := true },
+    { name := "large", type := .int64, nullable := true },
+    { name := "label", type := .string, nullable := true }] }
+  let roundTripDataset ← match Dataset.fromRows roundTripSchema #[#[
+      some (.bool false), some (.int32 2147483647),
+      some (.int64 (-9223372036854775808)), some (.string roundTripText)],
+      #[some (.bool true), some (.int32 (-2147483648)),
+      some (.int64 9223372036854775807), none]] with
+    | .ok dataset => pure dataset
+    | .error error => throw (IO.userError error)
+  try
+    Dataset.DuckDB.writeParquet duck roundTripFile roundTripDataset
+    let restored ← Dataset.DuckDB.readParquet duck roundTripFile
+    unless restored.rowCount == 2 &&
+        restored.schema.fields.map Field.type == roundTripSchema.fields.map Field.type &&
+        restored.schema.fields.map Field.name == roundTripSchema.fields.map Field.name &&
+        datasetRowEquals (restored.row 0) #[
+          some (.bool false), some (.int32 2147483647),
+          some (.int64 (-9223372036854775808)), some (.string roundTripText)] &&
+        datasetRowEquals (restored.row 1) #[
+          some (.bool true), some (.int32 (-2147483648)),
+          some (.int64 9223372036854775807), none] do
+      throw (IO.userError "Parquet Dataset round-trip must preserve names, widths, order, and NULL")
+    let emptyDataset ← match Dataset.empty roundTripSchema with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck roundTripFile emptyDataset
+    let restoredEmpty ← Dataset.DuckDB.readParquet duck roundTripFile
+    unless restoredEmpty.rowCount == 0 &&
+        restoredEmpty.schema.fields.map Field.type == roundTripSchema.fields.map Field.type do
+      throw (IO.userError "Empty Parquet Dataset round-trip must preserve its schema")
+  finally
+    if ← roundTripFile.pathExists then IO.FS.removeFile roundTripFile
   IO.println "PASS: SQLite execution, binding, result types, error recovery, memory isolation"
   IO.println "PASS: DuckDB FFI binding, typed results, and error handling"
+  IO.println "PASS: Dataset invariants, null behavior, typed DuckDB FFI, and Parquet round-trip"

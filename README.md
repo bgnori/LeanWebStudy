@@ -83,6 +83,9 @@ Stop it with Ctrl+C.
 | `GET /parquet-ffi/` | The same Parquet sales data served through the in-process DuckDB C API |
 | `POST /parquet-ffi/add` | Add a sales row through the DuckDB C API backend |
 | `POST /parquet-ffi/update` | Update a sales row through the DuckDB C API backend |
+| `GET /parquet-dataset/` | Lean Dataset operations on a separate `data/sales-dataset.parquet` file |
+| `POST /parquet-dataset/add` | Add a sales row through the typed Dataset API |
+| `POST /parquet-dataset/update` | Update a sales row through the typed Dataset API |
 | `GET /templates/` | HTML template examples index |
 | `GET /templates/lean-html` | lean-html template example |
 | `GET /board/` | SQLite-backed bulletin board page |
@@ -133,6 +136,15 @@ Failed database requests return HTTP 500 without exposing SQLite error details.
 The shared request counter and database connection are protected by mutexes,
 while the standard HTTP server handles connections asynchronously.
 Dynamic responses disable caching.
+The `/parquet-dataset/` sample uses an ordered runtime schema, explicit NULL
+handling, and a typed sales-column schema. DuckDB performs Parquet I/O and
+type conversion; filtering, appending, grouping, and totals run in Lean.
+Supported Parquet result types are BOOLEAN, INTEGER, BIGINT, and VARCHAR;
+other logical types (including DATE and floating point) fail explicitly.
+DuckDB's C API does not expose Parquet nullability through this result path, so
+read columns are conservatively nullable and the sales adapter explicitly
+checks completeness before using its non-nullable typed schema. Dataset pages
+load the whole file into memory and do not claim large-file scalability.
 The chat uses libwebsockets through a native C bridge, with Lean JSON validation.
 Messages and recent history travel over WebSocket, not HTTP polling or POST.
 Open `/chat/` in two tabs to try it. A loopback-only ephemeral WebSocket port is

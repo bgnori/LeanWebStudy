@@ -9,6 +9,9 @@ import LeanWebStudy.ChatPage
 import LeanWebStudy.Pong
 import LeanWebStudy.SSEChat
 import LeanWebStudy.OrderBook
+import LeanWebStudy.Dataset
+import LeanWebStudy.Dataset.Sales
+import LeanWebStudy.Dataset.DuckDB
 import LeanWebStudy.Parquet
 import LeanWebStudy.ParquetFFI
 import LeanWebStudy.Shop
@@ -490,6 +493,15 @@ def WebHandler.servePage (self : WebHandler) (path : String) : IO Lithe.Response
           { id := sale.id, city := sale.city, amount := sale.amount }
         parquetTotals := totals.map fun total =>
           { city := total.city, orders := total.orders, revenue := total.revenue } }
+    if path == "/parquet-dataset" || path == "/parquet-dataset/" then
+      let (sales, totals) ← self.parquet.atomically do
+        let connection ← get
+        pure (← Dataset.Sales.allSales connection, ← Dataset.Sales.salesByCity connection)
+      context := { context with
+        parquetSales := sales.map fun sale =>
+          { id := sale.id, city := sale.city, amount := sale.amount }
+        parquetTotals := totals.map fun total =>
+          { city := total.city, orders := total.orders, revenue := total.revenue } }
     let html <- DevPages.render source context
     return (Lithe.Response.html html).setHeader "Cache-Control" "no-store"
   catch error =>
@@ -779,6 +791,23 @@ def WebHandler.parquetFFIUpdateRoute (self : WebHandler) : Lithe.Handler := fun 
     ParquetFFI.updateSale connection id city amount
   parquetUpdateResponse "/parquet-ffi/" result
 
+def WebHandler.parquetDatasetAddRoute (self : WebHandler) : Lithe.Handler :=
+  fun context => do
+    let (_, city, amount) ← self.parquetSaleForm context
+    let result ← self.parquet.atomically do
+      let connection ← get
+      Dataset.Sales.addSale connection city amount
+    parquetAddResponse "/parquet-dataset/" result
+
+def WebHandler.parquetDatasetUpdateRoute (self : WebHandler) : Lithe.Handler :=
+  fun context => do
+    let (params, city, amount) ← self.parquetSaleForm context
+    let id ← WebHandler.parquetSaleId params
+    let result ← self.parquet.atomically do
+      let connection ← get
+      Dataset.Sales.updateSale connection id city amount
+    parquetUpdateResponse "/parquet-dataset/" result
+
 def WebHandler.fallback (self : WebHandler) : Lithe.Handler := fun context => do
   if context.req.method != .GET then
     return (Lithe.Response.text "Only GET is supported\n").withStatus 405
@@ -938,6 +967,8 @@ def WebHandler.registerRoutes (self : WebHandler) : Lithe.Router :=
     |>.post "/parquet/update" (self.parquetUpdateRoute)
     |>.post "/parquet-ffi/add" (self.parquetFFIAddRoute)
     |>.post "/parquet-ffi/update" (self.parquetFFIUpdateRoute)
+    |>.post "/parquet-dataset/add" (self.parquetDatasetAddRoute)
+    |>.post "/parquet-dataset/update" (self.parquetDatasetUpdateRoute)
     |>.withFallback (self.fallback)
 
 def WebHandler.create

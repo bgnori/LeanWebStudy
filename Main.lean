@@ -21,7 +21,9 @@ def main (args : List String) : IO Unit := do
   let database <- Std.Mutex.new (← LeanWebStudy.Database.seededMemory)
   let orderBook <- Std.Mutex.new LeanWebStudy.OrderBook.initial
   LeanWebStudy.Parquet.ensureInitialized
-  let parquet <- Std.Mutex.new (← LeanWebStudy.ParquetFFI.Connection.openMemory)
+  let parquetConnection ← LeanWebStudy.ParquetFFI.Connection.openMemory
+  let parquet <- Std.Mutex.new parquetConnection
+  LeanWebStudy.Dataset.Sales.ensureInitialized parquetConnection
   let sseChat <- LeanWebStudy.SSEChat.new
   let samePortChat <- LeanWebStudy.SamePortChat.new
   let chat ← LeanWebStudy.Chat.openServer port.toUInt16

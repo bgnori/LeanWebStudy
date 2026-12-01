@@ -10,6 +10,7 @@ def main : IO Unit :=
         "<li><a href=\"/sqlite/\">MapleSQLで操作するSQLite</a></li>" ++
         "<li><a href=\"/parquet/\">DuckDB CLIで読み書きするParquet</a></li>" ++
         "<li><a href=\"/parquet-ffi/\">DuckDB C APIで読み書きするParquet (C FFI)</a></li>" ++
+        "<li><a href=\"/parquet-dataset/\">Lean Dataset APIで読み書きするParquet</a></li>" ++
         "<li><a href=\"/templates/\">lean-htmlテンプレート</a></li>" ++
         "<li><a href=\"/board/\">掲示板 Webアプリ</a></li>" ++
         "<li><a href=\"/wiki/\">Wiki Webアプリ</a></li>" ++

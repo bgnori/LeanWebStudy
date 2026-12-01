@@ -58,6 +58,16 @@
 Phase 3のParquet変換は両方の契約が固まるまで開始しない。合計の目安は約21–33営業日であり、
 テスト失敗やLean/C境界の修正に備えて5–7週間を計画枠とする。
 
+## 実装状況（2026-12-01）
+
+Phase 0の推奨契約を実装の基準として採用した。Phase 1–5はDatasetコア、型付きDuckDB FFI、
+Parquetアダプター、表操作、専用売上ページとルートまで実装した。
+Phase 6の自動検査は`lake test`と`lake build leanwebstudy`で実施し、
+DuckDBによるBool/Int32/Int64/String/NULL・空表の往復と売上ページの追加・更新・更新対象なし・再起動後の保持を確認する。
+TMD等の別実装との相互読書き、性能評価、未対応型すべてのParquetファイル網羅は未実施であり、
+対応範囲の外として扱う。DuckDB経由でNULL可否を取得できないため、読込列はnullableとして保持し、
+売上処理は明示的な`requireNonNull`後に型付きスキーマへ照合する。
+
 ## Phase 0: 契約案とTMDとの対応
 
 Phase 0ではTMDのAPI名をそのまま移植するのではなく、Lean側の表現・操作・エラーの意味を決める。
