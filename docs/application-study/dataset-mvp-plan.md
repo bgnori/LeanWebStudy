@@ -32,7 +32,7 @@
 
 | Phase | 作業 | 成果物・完了条件 | 目安 | 依存 |
 |---|---|---|---:|---|
-| 0. 契約確定 | 型、NULL、列順、行順、filter・集計の意味、非対象を決める。 | この文書の範囲を固定し、未決事項を実装中に暗黙決定しない。 | 0.5–1日 | なし |
+| 0. 契約確定 | 型、NULL、列順、行順、filter・集計の意味、非対象を決める。 | 下記の案を比較し、推奨契約と境界値テストをPhase 1の前提として固定する。未決事項を実装中に暗黙決定しない。 | 0.5–1日 | なし |
 | 1. Datasetコア | Schema、Field、ColumnData、Datasetと不変条件を定義する。 | 列名の一意性、列長一致、型と値の一致、NULL可否を検証する。Bool/Int64/Float64/Stringの列を構築できる。 | 2–3日 | 0 |
 | 2. DuckDB FFIの型拡張 | 新しい型付きFFI入口を追加し、バインド・結果取得を拡張する。 | Bool、Int64、Float64、String、NULLを往復できる。結果列名・型・NULL情報をLean側へ返し、未対応型は明示的なエラーになる。既存FFIのLean APIとCシンボルは変更しない。 | 4–6日 | 0 |
 | 3. Parquetアダプター | 汎用 `readParquet` / `writeParquet` とDataset変換を実装する。 | 対象型のスキーマと値が読み書きで保たれる。書込み時は一時ファイルから置換し、失敗時に元ファイルを壊さない。 | 3–5日 | 1, 2 |
@@ -44,16 +44,63 @@
 Phase 3のParquet変換は両方の契約が固まるまで開始しない。合計の目安は約19–30営業日であり、
 テスト失敗やLean/C境界の修正に備えて4–6週間を計画枠とする。
 
-## Phase 0で確定する意味規則
+## Phase 0: 契約案とTMDとの対応
 
-- **列とNULL**: Datasetは列順を保持し、列名は一意とする。NULL不可列へのNULL、列長不一致、
-  型不一致はエラー。空Datasetでもスキーマを保持する。
-- **filter**: 比較結果がNULL（unknown）の行は残さない。NULL判定は専用の式で行う。
-- **集計**: 行数countと非NULL値countを区別する。非NULL値がないsum/min/max/meanはNULL結果とする。
-  meanの出力はFloat64。整数sumの符号付き64-bit overflowはエラーとし、黙ってwrapしない。
-- **順序**: filterは入力の相対順を維持する。group-byの結果順は保証せず、サンプル表示はcityで明示的にsortする。
-- **売上の追加・更新**: 追加時は既存IDの最大値+1を使う。更新はIDで対象を特定し、
-  対象がない場合はエラー。既存のcity/amount入力検証を維持する。
+Phase 0ではTMDのAPI名をそのまま移植するのではなく、Lean側の表現・操作・エラーの意味を決める。
+選択肢を次の3案に整理する。**推奨はA**。既存計画の「Leanで小規模表を操作し、DuckDBはParquet I/Oに使う」
+という境界を維持し、TMDは機能の参考と相互運用テストの相手として扱う。
+
+| 案 | 契約の置き方 | 利点 | トレードオフ |
+|---|---|---|---|
+| **A. Lean定義の小規模Dataset（推奨）** | スキーマ・NULL・filter・集計・順序をLeanの契約として明記する。DuckDBはParquetの読書きと型変換に限定し、表操作はLeanで行う。 | DuckDBやTMDの暗黙規則に左右されず、純粋なテストで境界を検証できる。現行のPhase 1–5の構成をほぼ変えない。 | TMD/SQLと結果が異なる場合がある。対応差を文書化し、Parquet相互運用テストでファイル上の値と型を確認する必要がある。 |
+| **B. DuckDB/SQL意味論** | filterや集計をDuckDBに寄せ、SQLのNULL・集計・変換・実行規則をAPI契約にする。 | Parquetとの統合や式のpushdownが自然で、大きなデータにも拡張しやすい。SQL利用者には予測しやすい。 | 現行の「全件をLeanへ実体化し、操作はLeanで実行」という計画を変更する。APIがDuckDBに結びつき、SQLとLeanの型・エラー差も境界契約になる。TMD互換性も別途必要。 |
+| **C. TMD互換サブセット** | 対象バージョンのTMDの値表現・missing値・各操作の結果を調査し、その一部を同じ挙動にする。 | TMD利用者には最も理解しやすく、差分テストで期待値を共有しやすい。 | 「互換」の検証対象が型・NULL・順序・coercionまで広がる。Clojureの動的値とLeanの型付きAPIの差を埋める費用があり、機能名が似ているだけでは互換を保証できない。MVPの範囲と工数を大きくする。 |
+
+### 推奨する意味契約（案A）
+
+以下をPhase 0の推奨ベースラインとし、境界値テストと一緒に確定する。
+
+| 項目 | 推奨契約 | 代替案とトレードオフ |
+|---|---|---|
+| **スキーマと列** | Datasetは順序付きスキーマを持ち、列名は一意。列長・列型・NULL可否に反する値はエラー。0行でもスキーマを保持する。 | TMDのDatasetは列名から列データを引く表として説明される。Leanの列順を明示的な契約にすると表示・Parquet往復を安定させやすいが、TMDの内部表現や列順との同一性は主張しない。 |
+| **NULL** | NULLは値の代替値（0、空文字、false等）にせず、各セルの欠損状態として表す。NULL不可列へのNULLは構築時にエラー。NULL判定は専用の式で行う。 | TMDはmissing値を扱う機能を持つが、LeanのNULLと内部表現・変換規則が同一とは限らない。TMDのmissing値規則を再現する案Cは、型ごとの規則とParquet変換まで調査が必要。 |
+| **filter** | 述語がNULL/unknownとなる行は残さない。filter後も入力に対する相対行順を維持する。 | SQLのWHEREに近い結果だが、APIはSQL式を受け取らない。TMDの`filter-column`等は述語関数を使う機能上の対応であり、missingを含む述語の結果が同じとは限らない。 |
+| **集計** | 行数countと非NULL値countを別操作として扱う。sum/min/max/meanは対象となる非NULL値がなければNULL。meanはFloat64。Int64 sumのoverflowはエラー。group-byのNULLキーは1つのNULLグループにまとめる。0行のgroup-byはグループなし（ただし出力スキーマは保持）とする。 | DuckDBやTMDに寄せる案では、count・空入力・型昇格などの詳細な挙動確認が必要。MVPは共通の概念だけを採り、各関数の結果を独自に固定する。 |
+| **行順・sort** | filterと行追加は順序を保つ。group-by出力の順序は保証せず、画面で必要な場合は明示的にsortする。sortは安定とし、同値行は元の相対順を保ち、NULLは昇順・降順のどちらでも末尾に置く。 | group-by順を初出順やキー順に固定する方法もあるが、並べ替えコストや実装依存を増やす。表示順は利用側で明示する。 |
+| **Float64の特殊値** | NaNと正負Infinityの扱いはParquet/Float64相互運用で差が出るため、Phase 0の確定項目とする。推奨はMVP入力では有限値に限定し、非有限値を明示的な検証エラーにすること。 | 非有限値も受け入れると表現力は上がるが、比較・group-by・sort・集計・DuckDB変換で一貫した規則が必要になる。必要な実データがあれば受け入れ規則を先に定義する。 |
+| **行追加・売上更新** | 汎用の行追加は同一スキーマに限定し、既存行の末尾へ追加する。売上追加は既存IDの最大値+1。更新はIDで対象を特定し、該当なしはエラー。既存のcity/amount入力検証を維持する。 | TMDの`concat`は行方向の結合に対応するが、このMVPは列追加や型推論・型昇格を伴う一般的なconcatを実装しない。異なるスキーマの結合は対象外。 |
+| **エラー** | 未知列、型不一致、NULL制約違反、列長不一致、overflow、更新対象なし、未対応Parquet型は、成功値に置き換えず明示的なエラーにする。 | TMDの動的値・変換失敗とLeanの型付きエラーは設計が異なる。Clojure側の例外やcoercion規則の再現は互換目標に含めない。 |
+| **実行モデル** | Parquet読込時に対象データをLeanの列へ全件実体化し、MVPの表操作はLeanで実行する。 | TMDは大きなデータ向けのrow-group/batch処理も提供する。Lean側での全件実体化は実装を小さく保つ一方、メモリーと規模に制限がある。pushdown・streamingは別フェーズ。 |
+
+### TMD機能との対応表
+
+対応は**概念・利用目的の対応**であって、API互換や同一の結果規則を意味しない。TMDのAPI名・機能は
+[Getting Started](https://techascent.github.io/tech.ml.dataset/000-getting-started.html) と
+[Parquet API](https://techascent.github.io/tech.ml.dataset/tech.v3.libs.parquet.html) を参照。
+
+| Lean MVPの要素 | TMD側の対応概念・API | 対応の種類と差 |
+|---|---|---|
+| 順序付きスキーマ、列データ、列選択・削除・rename | 列名から列を扱うDataset、`select-columns`、`select`、`dissoc` | **概念対応**。TMDの`select-columns`も列順を後続の表示・直列化に反映する。Leanはさらに型・NULL可否を明示的なスキーマ契約にする。 |
+| NULLを含む列 | TMDのmissing値・missing-indexの仕組み | **値の意味は非互換**。Parquet上のNULLをLeanの明示的NULLへ変換する境界をテストする。TMD固有のmissing-index表現をLean側へ持ち込まない。 |
+| filter | `filter-column`、`filter` | **目的対応**。Leanは限定された型付き述語とunknownを除外する規則を持つ。TMDの任意Clojure関数やmissing値の振る舞いは再現しない。 |
+| 派生列 | `row-map`、列追加・更新 | **目的対応**。Leanは型検査可能な限定式を評価し、任意のLean関数やClojure関数は列式として受け取らない。 |
+| group-by / 集計 | `group-by`、`group-by->indexes`、`group-by-column-agg`、`descriptive-stats` | **機能の一部対応**。LeanはMVPでcount/sum/min/max/meanに限定し、NULL・空入力・overflow・戻り型を独自に固定する。TMDの統計機能全般は対象外。 |
+| sort / limit | `sort-by-column` / `sort-by`、`select-rows` | **目的対応**。安定性、NULL位置、同値行順はLean契約で決め、TMDとの同一順序は保証しない。 |
+| 同一スキーマの行追加 | `concat` | **限定対応**。TMDの`concat`も同じ列集合を要求するが列型をwidening castする。Lean MVPは列名・型・NULL可否がすべて一致する表に限定し、型昇格を含めない。 |
+| Parquet読書き | `parquet->ds` / `ds->parquet` | **ファイル相互運用**。LeanではDuckDBを介し、対応するBool/Int64/Float64/StringとNULLを往復する。TMDのParquet APIが記載する数値・文字列・日付時刻・UUID等の全型をサポートする意味ではない。Boolを含め、実際の型マッピングは相互運用テストで確認する。 |
+| 全件実体化 | TMDのDataset読込、`parquet->ds-seq`等のrow-group/batch API | **実行モデルの差**。MVPは単一のLean Datasetへ実体化し、TMDのバッチ・ストリーム処理を移植しない。 |
+
+従って、この成果物の呼称は「TMD互換」ではなく、**TMDの列指向表操作を参考にした、Parquet向けLean Dataset MVP**とする。
+TMDとの比較は、対象型・NULLを含むParquetファイルを相互に読めるかの検証に限定する。
+TMDと各操作の値が一致することを合格条件にする場合は、案Cとして対象バージョンと各関数の規則を別途固定する。
+
+### Phase 0の完了条件
+
+- 上記の推奨契約を採用するか、代替案を採るかを記録し、特にFloat64のNaN/Infinity規則を決める。
+- 空Dataset、NULLを含むfilter、全NULL集計、行数countと非NULL count、Int64 overflow、NULL group key、
+  安定sort、スキーマ不一致の行追加を境界値テストとして列挙する。
+- Parquet読書きについて対象型とNULLの相互運用確認範囲を固定する。TMDのAPI互換を示唆する表現は使わない。
+- 完了した契約をPhase 1のSchema/Field/ColumnData不変条件と、Phase 4の純Leanテストへそのまま引き継ぐ。
 
 ## 想定する実装配置
 
