@@ -90,6 +90,8 @@ API名を似せるだけでは達成できない。本提案では完全互換�
   欠損は元データに保持し、暗黙にfalseへ変換しない。詳細は[作業計画](./dataset-mvp-plan.md#比較前の欠損処理)を参照。
 - sum・min・max・meanは集計ごとにNULLを無視するか拒否するかを明示する。行全体の除外とは区別する。
   詳細は[作業計画](./dataset-mvp-plan.md#集計の欠損方針)を参照。
+- group-byのキーにはNULL不可列を使い、NULL可列は事前に欠損を処理する。
+  詳細は[作業計画](./dataset-mvp-plan.md#group-byのキーと欠損)を参照。
 - count（全行か非NULL行か）、sumの空入力、整数overflow、型変換失敗の規則を決める。
   SQL、TMD、Leanの暗黙の規則に任せない。たとえばmeanの戻り型やNULL値の扱いも契約に含める。
 - 初期の入出力はParquetに限定し、対応する論理型・圧縮・ネストの範囲をテストで定義する。

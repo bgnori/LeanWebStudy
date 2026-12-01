@@ -116,7 +116,7 @@ NULL可として読み込んだ列は、NULL不可の型付き列との照合で
 | **NULL** | NULLは値の代替値（0、空文字、false等）にせず、各セルの欠損状態として表す。NULL不可列へのNULLは構築時にエラー。欠損判定は専用の二値の式で行う。 | TMDはmissing値を扱う機能を持つが、LeanのNULLと内部表現・変換規則が同一とは限らない。TMDのmissing値規則を再現する案Cは、型ごとの規則とParquet変換まで調査が必要。 |
 | **欠損の明示的処理** | 比較前に対象列を`dropMissing`で行除外するか、`requireNonNull`で欠損がないことを検証する。どちらも成功後の対象列をNULL不可とし、元Datasetは変更しない。 | 利用者は欠損行の扱いを意識する必要があるが、NULLを暗黙にfalseへ変換しない。欠損の補完は別の明示的操作として検討し、MVPでは自動補完しない。 |
 | **filter・比較** | 述語は必ず二値のBoolで、NOT/AND/ORも通常の二値論理とする。比較の対象はNULL不可の値に限定し、NULL可列は比較前に明示的に処理する。欠損判定の専用式はNULL可列から直接Boolを返せる。filterは入力の相対行順を維持する。 | SQLの３値論理は採用しない。`isNull`等による欠損の明示的な選択は可能だが、比較時にNULLをfalseへ暗黙変換しない。TMDの述語関数やmissingを含む操作とは同一規則を保証しない。 |
-| **集計** | sum/min/max/meanは集計ごとにNULLを無視するか、NULLがあればエラーにするかを明示する。無視を選んで非NULL値がない場合と空入力はNULL。行数countと非NULL値countは別操作とする。meanはFloat64。Int64 sumのoverflowはエラー。group-byのNULLキーは1つのNULLグループにまとめる。0行のgroup-byはグループなし（ただし出力スキーマは保持）とする。 | DuckDBの一般的な数値集計はNULLを暗黙に無視する。Lean MVPでは欠損の扱いを呼出しごとに明示し、SQLやTMDとの同一規則を保証しない。 |
+| **集計** | sum/min/max/meanは集計ごとにNULLを無視するか、NULLがあればエラーにするかを明示する。無視を選んで非NULL値がない場合と空入力はNULL。行数countと非NULL値countは別操作とする。meanはFloat64。Int64 sumのoverflowはエラー。group-byのキーはNULL不可の列に限定する。検証済みの0行のgroup-byはグループなし（ただし出力スキーマは保持）とする。 | DuckDBの一般的な数値集計はNULLを暗黙に無視する。Lean MVPでは欠損の扱いを呼出しごとに明示し、SQLやTMDとの同一規則を保証しない。 |
 | **行順・sort** | filterと行追加は順序を保つ。group-by出力の順序は保証せず、画面で必要な場合は明示的にsortする。sortは安定とし、同値行は元の相対順を保ち、NULLは昇順・降順のどちらでも末尾に置く。 | group-by順を初出順やキー順に固定する方法もあるが、並べ替えコストや実装依存を増やす。表示順は利用側で明示する。 |
 | **Float64の特殊値** | 汎用DatasetのFloat64はLeanの`Float`で保持し、NaNと正負Infinityも値として受け入れる。NULLとは区別する。NaNを使う比較・演算・集計やNaNをキーに含むgroup-by・sortはエラーとし、演算や集計でNaNが生じた場合もエラーとする。Infinityをキーに含むgroup-by、Infinityを入力に使う、または結果に生じる算術演算、Infinityを含むsum・min・max・mean、集計中にInfinityが生じる場合もエラーとする。 | LeanとDuckDBのNaN比較規則はいずれもそのまま採用しない。特殊値を含むParquet往復を検証し、集計の計算方法によるオーバーフローの違いを明確にする。 |
 | **行追加・売上更新** | 汎用の行追加は同一スキーマに限定し、既存行の末尾へ追加する。売上追加は既存IDの最大値+1。更新はIDで対象を特定し、該当なしはエラー。既存のcity/amount入力検証を維持する。 | TMDの`concat`は行方向の結合に対応するが、このMVPは列追加や型推論・型昇格を伴う一般的なconcatを実装しない。異なるスキーマの結合は対象外。 |
@@ -182,7 +182,7 @@ NULL不可列を対象とする場合も方針を指定する。方針を省略�
   空入力ではNULLを返す。これは値の検査であり、入力スキーマのNULL可否を変更しない。
 
 いずれも元Datasetを変更せず、`dropMissing`のように行全体を除外しない。group-byでは各グループを残し、
-各集計が対象列に指定された方針を適用する。例えば全値がNULLのグループも、無視を指定すれば
+各集計が対象列に指定された方針を適用する。例えば集計対象列が全てNULLのグループも、無視を指定すれば
 結果NULLのグループとして残る。複数列を集計する場合も、ある集計のNULLが別の集計や行数countの対象行を除外しない。
 拒否を指定した集計でいずれかのグループにNULLがあれば、途中結果を成功値として返さない。
 行数countと非NULL値countは、それぞれ数える対象が名前で明示される別操作とする。
@@ -192,6 +192,19 @@ NaN・Infinityのエラー規則は、どちらの欠損方針を選んでも変
 DuckDBの[数値集計](https://duckdb.org/docs/1.4/sql/functions/aggregates.html#handling-null-values)は
 一般にNULLを暗黙に無視するが、Lean MVPでは集計ごとに方針を選ぶ。
 Parquetは[NULLを保存する形式](https://parquet.apache.org/docs/file-format/nulls/)であり、集計方針は定めない。
+
+### group-byのキーと欠損
+
+group-byのキーはすべてNULL不可の列とする。汎用Datasetでは行の評価前にスキーマを検査し、
+NULL可のキー列が1つでもあれば、実際の値にNULLがない場合や空表でもエラーとする。
+型付き層でもNULL可列をキーとして渡せないようにする。NULLを含む行を暗黙に除外したり、
+NULLキーを1つのグループにまとめたりしない。
+
+必要なら利用者が事前に`requireNonNull`でキー列にNULLがないことを検証するか、
+`dropMissing`でその列の欠損行を明示的に除外する。複数キーの場合はそれぞれ処理する。
+欠損行を別に確認したい場合は`isNull`で選択できる。これらの操作は元Datasetを変更しない。
+キーのスキーマ検査は実値を走査しないが、`requireNonNull`や`dropMissing`は対象データを走査し得る。
+NaN・Infinityをキーに含む場合のエラー規則は別途適用する。
 
 ### 比較前の欠損処理
 
@@ -264,13 +277,14 @@ TMDと各操作の値が一致することを合格条件にする場合は、�
   Float64のsumは入力行順に加算し、meanはそのsumを対象値の数で割る方針を採用済みとする。
   Int64のsumも入力行順に加算して各段階でoverflowを検出し、meanはそのsumと対象値の数から求める方針を採用済みとする。
 - sum・min・max・meanの欠損方針は集計ごとに明示し、NULLを無視するか拒否するかを選ぶ方針を採用済みとする。
+- group-byはNULL可のキー列を値や行数にかかわらず拒否し、必要な欠損処理を事前に明示する方針を採用済みとする。
 - 既知スキーマを型付き列スキーマで表す方針と、残る汎用Datasetからの変換規則を決める。
   型付き売上表への変換時は想定外の追加列と両方向のNULL可否の不一致を拒否し、NULL可否の変換は別の明示的操作とする方針を採用済みとする。
   列は名前で照合し、列順の違いは受け入れる。型付き表を経由しても入力列順を保持し、
   列構成を変える操作を行わない場合は書戻し時にも保持する方針を採用済みとする。
 - ParquetのNULL可否をDuckDB経由で取得できるかを確認する。取得できない列は値の走査による推測をせず、
   NULL可として読み込む方針を採用済みとする。
-- 空Dataset、欠損処理と二値filter、全NULL集計、行数countと非NULL count、Int64 overflow、NULL group key、
+- 空Dataset、欠損処理と二値filter、全NULL集計、行数countと非NULL count、Int64 overflow、NULL可のgroup-byキーの拒否、
   安定sort、スキーマ不一致の行追加を境界値テストとして列挙する。
 - Parquet読書きについて対象型とNULLの相互運用確認範囲を固定する。TMDのAPI互換を示唆する表現は使わない。
 - 完了した契約をPhase 1のSchema/Field/ColumnData不変条件と、Phase 4の純Leanテストへそのまま引き継ぐ。
@@ -309,9 +323,13 @@ C側でDataset全体のロジックを実装せず、CはDuckDB値の取得・�
    未対応DuckDB型をテストする。NaNを使う比較・算術演算・sum/min/max/mean、NaNを生じる演算・集計、
    NaNをキーに含むgroup-by・sortがエラーになることを確認する。1行のNaNキーも確認する。
    集計ごとのNULL無視と拒否をそれぞれ確認する。NULL可列でも欠損がなければ拒否方針で成功し、
-   欠損があればエラーとする。無視方針では全NULLグループをNULLの結果として残し、別の集計と行数countは影響を受けない。
+   欠損があればエラーとする。無視方針では集計対象列が全NULLのグループをNULLの結果として残し、別の集計と行数countは影響を受けない。
    複数集計に異なる方針を指定でき、方針を省略できないこと、空入力と全NULLの違い、
    複数グループの一部に欠損がある拒否方針のエラーも確認する。
+   group-byはNULL可キー列を、実値にNULLがある場合・ない場合・空表のいずれも拒否し、
+   複数キー中の1列がNULL可の場合も拒否することを確認する。NULLがある場合の`requireNonNull`はエラーとし、
+   `requireNonNull`の成功後または`dropMissing`の後はNULL不可のキーでgroup-byでき、処理前のDatasetは変化しないことを確認する。
+   型付き層ではNULL可キーの指定を型検査で拒否する。
    NaNを含む列の保持と非NULL値countは成功し、操作対象外の列のNaNではエラーにならないことも確認する。
    `isNaN`がNaNだけをtrueとし、有限値と正負Infinityにfalseを返すこと、
    filterでNaN行の選択と明示的な除外ができ、他の列・残った行順・元Datasetを保持することを確認する。
