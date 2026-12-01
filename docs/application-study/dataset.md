@@ -86,7 +86,8 @@ Float除外とInt32追加の前の概算であり、スコープ変更後の再�
 - 列データはBool、符号付きInt32、符号付きInt64、Stringから始め、NULLは値の代替値で表さず明示する。
   Int32とInt64は別の型としてParquetと読み書きし、暗黙に型幅を変えない。
   Float、Date/Timestamp、Decimal、Binary、List/Struct等は要件が出た時点で個別に追加する。
-  Floatを含む未対応型の列は、暗黙に変換・除外せずエラーとする。
+  Parquetは物理型だけでなく論理型も考慮して意味上の型を対応付ける。
+  FloatやDATEを含む未対応型の列は、暗黙に変換・除外せずエラーとする。
 - MVPの演算は小規模データ上でLeanが評価する。比較・論理演算・算術・集約は限定的な式型で表現し、
   任意のLean関数やSQL式pushdownは含めない。将来のpushdownは実データ量を測ってから検討する。
   対応する演算子と型の組合せは[作業計画](./dataset-mvp-plan.md#演算子と型の対応)を参照。
