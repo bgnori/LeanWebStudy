@@ -94,6 +94,7 @@ FloatをMVPの対象外にする前の概算であり、スコープ変更後の
   詳細は[作業計画](./dataset-mvp-plan.md#集計の欠損方針)を参照。
 - group-byのキーにはNULL不可列を使い、NULL可列は事前に欠損を処理する。
   詳細は[作業計画](./dataset-mvp-plan.md#group-byのキーと欠損)を参照。
+- group-byの出力順とsortの同値行の相対順は保証しない。sortではNULLを昇順・降順とも末尾に置く。
 - count（全行か非NULL行か）、sumの空入力、整数overflow、型変換失敗の規則を決める。
   SQL、TMD、Leanの暗黙の規則に任せない。meanはFloatとともにMVPの対象外とする。
 - 初期の入出力はParquetに限定し、対応する論理型・圧縮・ネストの範囲をテストで定義する。

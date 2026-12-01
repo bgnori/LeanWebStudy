@@ -120,7 +120,7 @@ NULL可として読み込んだ列は、NULL不可の型付き列との照合で
 | **欠損の明示的処理** | 比較前に対象列を`dropMissing`で行除外するか、`requireNonNull`で欠損がないことを検証する。どちらも成功後の対象列をNULL不可とし、元Datasetは変更しない。 | 利用者は欠損行の扱いを意識する必要があるが、NULLを暗黙にfalseへ変換しない。欠損の補完は別の明示的操作として検討し、MVPでは自動補完しない。 |
 | **filter・比較** | 述語は必ず二値のBoolで、NOT/AND/ORも通常の二値論理とする。比較の対象はNULL不可の値に限定し、NULL可列は比較前に明示的に処理する。欠損判定の専用式はNULL可列から直接Boolを返せる。filterは入力の相対行順を維持する。 | SQLの３値論理は採用しない。`isNull`等による欠損の明示的な選択は可能だが、比較時にNULLをfalseへ暗黙変換しない。TMDの述語関数やmissingを含む操作とは同一規則を保証しない。 |
 | **集計** | sum/min/maxは集計ごとにNULLを無視するか、NULLがあればエラーにするかを明示する。無視を選んで非NULL値がない場合と空入力はNULL。行数countと非NULL値countは別操作とする。Int64 sumのoverflowはエラー。meanはFloatを対象外とするためMVPでは実装しない。group-byのキーはNULL不可の列に限定する。検証済みの0行のgroup-byはグループなし（ただし出力スキーマは保持）とする。 | DuckDBの一般的な数値集計はNULLを暗黙に無視する。Lean MVPでは欠損の扱いを呼出しごとに明示し、SQLやTMDとの同一規則を保証しない。 |
-| **行順・sort** | filterと行追加は順序を保つ。group-by出力の順序は保証せず、画面で必要な場合は明示的にsortする。sortは安定とし、同値行は元の相対順を保ち、NULLは昇順・降順のどちらでも末尾に置く。 | group-by順を初出順やキー順に固定する方法もあるが、並べ替えコストや実装依存を増やす。表示順は利用側で明示する。 |
+| **行順・sort** | filterと行追加は順序を保つ。group-by出力の順序は保証せず、画面で必要な場合は明示的にsortする。sortは指定キーの大小順を保証するが、同値行の相対順は保証しない。NULLは昇順・降順のどちらでも末尾に置く。完全に順序を固定したい場合は、キーの組合せが一意になるよう指定する。 | group-by順を初出順やキー順に固定する方法や安定sortもあるが、MVPではそれらを要求しない。 |
 | **行追加・売上更新** | 汎用の行追加は同一スキーマに限定し、既存行の末尾へ追加する。売上追加は既存IDの最大値+1。更新はIDで対象を特定し、該当なしはエラー。既存のcity/amount入力検証を維持する。 | TMDの`concat`は行方向の結合に対応するが、このMVPは列追加や型推論・型昇格を伴う一般的なconcatを実装しない。異なるスキーマの結合は対象外。 |
 | **エラー** | 未知列、型不一致、NULL制約違反、列長不一致、overflow、更新対象なし、未対応Parquet型は、成功値に置き換えず明示的なエラーにする。 | TMDの動的値・変換失敗とLeanの型付きエラーは設計が異なる。Clojure側の例外やcoercion規則の再現は互換目標に含めない。 |
 | **実行モデル** | Parquet読込時に対象データをLeanの列へ全件実体化し、MVPの表操作はLeanで実行する。 | TMDは大きなデータ向けのrow-group/batch処理も提供する。Lean側での全件実体化は実装を小さく保つ一方、メモリーと規模に制限がある。pushdown・streamingは別フェーズ。 |
@@ -217,7 +217,7 @@ TMDの[欠損位置のAPI](https://techascent.github.io/tech.ml.dataset/tech.v3.
 | 欠損処理・filter | `missing`、`drop-missing`、`filter-column`、`filter` | **目的対応**。TMDもmissing位置の取得・除去と述語によるfilterを提供する。Leanは比較前の欠損処理と二値の述語を契約とし、TMD各操作のmissing値規則や任意Clojure関数は再現しない。 |
 | 派生列 | `row-map`、列追加・更新 | **目的対応**。Leanは型検査可能な限定式を評価し、任意のLean関数やClojure関数は列式として受け取らない。 |
 | group-by / 集計 | `group-by`、`group-by->indexes`、`group-by-column-agg`、`descriptive-stats` | **機能の一部対応**。LeanはMVPでcount/sum/min/maxに限定し、NULL・空入力・overflow・戻り型を独自に固定する。meanやTMDの統計機能全般は対象外。 |
-| sort / limit | `sort-by-column` / `sort-by`、`select-rows` | **目的対応**。安定性、NULL位置、同値行順はLean契約で決め、TMDとの同一順序は保証しない。 |
+| sort / limit | `sort-by-column` / `sort-by`、`select-rows` | **目的対応**。LeanはNULLを末尾に置き、同値行の順序は保証しない。TMDとの同一順序は保証しない。 |
 | 同一スキーマの行追加 | `concat` | **限定対応**。TMDの`concat`も同じ列集合を要求するが列型をwidening castする。Lean MVPは列名・型・NULL可否がすべて一致する表に限定し、型昇格を含めない。 |
 | Parquet読書き | `parquet->ds` / `ds->parquet` | **ファイル相互運用**。LeanではDuckDBを介し、対応するBool/Int64/StringとNULLを往復する。Floatを含め、TMDのParquet APIが記載する全型をサポートする意味ではない。Boolを含め、実際の型マッピングは相互運用テストで確認する。 |
 | 全件実体化 | TMDのDataset読込、`parquet->ds-seq`等のrow-group/batch API | **実行モデルの差**。MVPは単一のLean Datasetへ実体化し、TMDのバッチ・ストリーム処理を移植しない。 |
@@ -232,6 +232,7 @@ TMDと各操作の値が一致することを合格条件にする場合は、�
   Int64のsumは入力行順に加算して各段階でoverflowを検出する方針を採用済みとする。
 - sum・min・maxの欠損方針は集計ごとに明示し、NULLを無視するか拒否するかを選ぶ方針を採用済みとする。
 - group-byはNULL可のキー列を値や行数にかかわらず拒否し、必要な欠損処理を事前に明示する方針を採用済みとする。
+- group-by出力順とsortの同値行の相対順は保証せず、sortのNULLは昇順・降順とも末尾に置く方針を採用済みとする。
 - 既知スキーマを型付き列スキーマで表す方針と、残る汎用Datasetからの変換規則を決める。
   型付き売上表への変換時は想定外の追加列と両方向のNULL可否の不一致を拒否し、NULL可否の変換は別の明示的操作とする方針を採用済みとする。
   列は名前で照合し、列順の違いは受け入れる。型付き表を経由しても入力列順を保持し、
@@ -239,7 +240,7 @@ TMDと各操作の値が一致することを合格条件にする場合は、�
 - ParquetのNULL可否をDuckDB経由で取得できるかを確認する。取得できない列は値の走査による推測をせず、
   NULL可として読み込む方針を採用済みとする。
 - 空Dataset、欠損処理と二値filter、全NULL集計、行数countと非NULL count、Int64 overflow、NULL可のgroup-byキーの拒否、
-  安定sort、スキーマ不一致の行追加を境界値テストとして列挙する。
+  sortのキー順とNULL位置、スキーマ不一致の行追加を境界値テストとして列挙する。
 - Parquet読書きについて対象型とNULLの相互運用確認範囲を固定する。TMDのAPI互換を示唆する表現は使わない。
 - 完了した契約をPhase 1のSchema/Field/ColumnData不変条件と、Phase 4の純Leanテストへそのまま引き継ぐ。
 
@@ -263,6 +264,8 @@ C側でDataset全体のロジックを実装せず、CはDuckDB値の取得・�
 
 1. **Dataset単体**: 空表、列長不一致、重複列名、型不一致、NULL制約、列選択、rename/drop、
    filter順序、派生列、group-by、sort/limit、行追加を確認する。
+   sortは昇順・降順のキー順とNULL末尾、同値を含む全行の保持を確認し、同値行の相対順は期待しない。
+   group-byの結果は出力順に依存せず検証する。
 2. **既知スキーマ**: 型付き売上表への変換と売上操作がコンパイル・実行できること、必須列欠落・想定外の追加列・型違い・両方向のNULL可否不一致を変換エラーにすること、nullable列のNULLを型付きで扱えることを確認する。
    例えば`id`・`city`・`amount`に`note`が追加されたDatasetは汎用Datasetとして読み込めるが、型付き売上表への変換は失敗し、ファイルは書き換えられない。
    宣言順が`id, city, amount`で入力順が`city, id, amount`の場合、名前で照合して成功し、
