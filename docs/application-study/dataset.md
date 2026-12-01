@@ -86,7 +86,9 @@ API名を似せるだけでは達成できない。本提案では完全互換�
   Date/Timestamp、Decimal、Binary、List/Struct等は要件が出た時点で個別に追加する。
 - MVPの演算は小規模データ上でLeanが評価する。比較・論理演算・算術・集約は限定的な式型で表現し、
   任意のLean関数やSQL式pushdownは含めない。将来のpushdownは実データ量を測ってから検討する。
-- NULLを含むfilter、count（全行か非NULL行か）、sumの空入力、整数overflow、型変換失敗の規則を決める。
+- filterは二値の条件式とし、NULL可列の比較前に欠損行の除外またはNULLがないことの検証を明示する。
+  欠損は元データに保持し、暗黙にfalseへ変換しない。詳細は[作業計画](./dataset-mvp-plan.md#比較前の欠損処理)を参照。
+- count（全行か非NULL行か）、sumの空入力、整数overflow、型変換失敗の規則を決める。
   SQL、TMD、Leanの暗黙の規則に任せない。たとえばmeanの戻り型やNULL値の扱いも契約に含める。
 - 初期の入出力はParquetに限定し、対応する論理型・圧縮・ネストの範囲をテストで定義する。
   CSVやJSONの拡張子自動判別、TMDのparser-fn相当、全形式共通の推論は含めない。

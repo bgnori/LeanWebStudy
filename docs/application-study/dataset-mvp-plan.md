@@ -40,7 +40,7 @@
 | 1. Datasetコア | Schema、Field、ColumnData、Datasetと不変条件を定義する。売上用の型付きスキーマと検証付き変換も試作する。 | 列名の一意性、列長一致、型と値の一致、NULL可否を検証する。Bool/Int64/Float64/Stringの列を構築でき、既知スキーマの列をLeanの型で扱える。 | 3–4日 | 0 |
 | 2. DuckDB FFIの型拡張 | 新しい型付きFFI入口を追加し、バインド・結果取得を拡張する。 | Bool、Int64、Float64、String、NULLを往復できる。結果列名・型・NULL情報をLean側へ返し、未対応型は明示的なエラーになる。既存FFIのLean APIとCシンボルは変更しない。 | 4–6日 | 0 |
 | 3. Parquetアダプター | 汎用 `readParquet` / `writeParquet` とDataset変換を実装する。 | 対象型のスキーマと値が読み書きで保たれる。書込み時は一時ファイルから置換し、失敗時に元ファイルを壊さない。 | 3–5日 | 1, 2 |
-| 4. 表操作 | Dataset構築、列選択・名前変更・削除、filter、派生列、group-by集計、sort/limit、同一スキーマの行追加を実装する。 | 型不一致・未知列・NULL・整数overflowを定義したエラー／結果として扱い、純粋なLeanテストで確認する。 | 4–6日 | 1 |
+| 4. 表操作 | Dataset構築、列選択・名前変更・削除、欠損の明示的処理、filter、派生列、group-by集計、sort/limit、同一スキーマの行追加を実装する。 | 二値の条件式と欠損処理、型不一致・未知列・NULL・整数overflowを定義したエラー／結果として扱い、純粋なLeanテストで確認する。 | 4–6日 | 1 |
 | 5. Datasetサンプル追加 | 新しい`/parquet-dataset/`画面とルートを作り、一覧、都市別集計、追加、更新をDataset API経由にする。売上固有の処理では型付きスキーマも利用する。 | 新ページは専用ファイルだけを更新し、既存2ページは変更されない。更新対象なしのエラー、入力検証、再起動後の永続化を確認する。 | 4–6日 | 3, 4 |
 | 6. 統合・相互運用確認 | ビルド、テスト、Parquet往復、3ページ、既知スキーマ変換の確認、対応範囲の記録を行う。 | 全検査が成功し、既存ページが従来どおり動作する。未対応型・NULL規則・大容量制限とスキーマ不一致時の挙動が利用者に分かる。 | 3–5日 | 2–5 |
 
@@ -89,14 +89,53 @@ nullable列があるテスト用スキーマでは、NULL値を`Option`相当で
 | 項目 | 推奨契約 | 代替案とトレードオフ |
 |---|---|---|
 | **スキーマと列** | Datasetは順序付きスキーマを持ち、列名は一意。列長・列型・NULL可否に反する値はエラー。0行でもスキーマを保持する。 | TMDのDatasetは列名から列データを引く表として説明される。Leanの列順を明示的な契約にすると表示・Parquet往復を安定させやすいが、TMDの内部表現や列順との同一性は主張しない。 |
-| **NULL** | NULLは値の代替値（0、空文字、false等）にせず、各セルの欠損状態として表す。NULL不可列へのNULLは構築時にエラー。NULL判定は専用の式で行う。 | TMDはmissing値を扱う機能を持つが、LeanのNULLと内部表現・変換規則が同一とは限らない。TMDのmissing値規則を再現する案Cは、型ごとの規則とParquet変換まで調査が必要。 |
-| **filter** | 述語がNULL/unknownとなる行は残さない。filter後も入力に対する相対行順を維持する。 | SQLのWHEREに近い結果だが、APIはSQL式を受け取らない。TMDの`filter-column`等は述語関数を使う機能上の対応であり、missingを含む述語の結果が同じとは限らない。 |
+| **NULL** | NULLは値の代替値（0、空文字、false等）にせず、各セルの欠損状態として表す。NULL不可列へのNULLは構築時にエラー。欠損判定は専用の二値の式で行う。 | TMDはmissing値を扱う機能を持つが、LeanのNULLと内部表現・変換規則が同一とは限らない。TMDのmissing値規則を再現する案Cは、型ごとの規則とParquet変換まで調査が必要。 |
+| **欠損の明示的処理** | 比較前に対象列を`dropMissing`で行除外するか、`requireNonNull`で欠損がないことを検証する。どちらも成功後の対象列をNULL不可とし、元Datasetは変更しない。 | 利用者は欠損行の扱いを意識する必要があるが、NULLを暗黙にfalseへ変換しない。欠損の補完は別の明示的操作として検討し、MVPでは自動補完しない。 |
+| **filter・比較** | 述語は必ず二値のBoolで、NOT/AND/ORも通常の二値論理とする。比較の対象はNULL不可の値に限定し、NULL可列は比較前に明示的に処理する。欠損判定の専用式はNULL可列から直接Boolを返せる。filterは入力の相対行順を維持する。 | SQLの３値論理は採用しない。`isNull`等による欠損の明示的な選択は可能だが、比較時にNULLをfalseへ暗黙変換しない。TMDの述語関数やmissingを含む操作とは同一規則を保証しない。 |
 | **集計** | 行数countと非NULL値countを別操作として扱う。sum/min/max/meanは対象となる非NULL値がなければNULL。meanはFloat64。Int64 sumのoverflowはエラー。group-byのNULLキーは1つのNULLグループにまとめる。0行のgroup-byはグループなし（ただし出力スキーマは保持）とする。 | DuckDBやTMDに寄せる案では、count・空入力・型昇格などの詳細な挙動確認が必要。MVPは共通の概念だけを採り、各関数の結果を独自に固定する。 |
 | **行順・sort** | filterと行追加は順序を保つ。group-by出力の順序は保証せず、画面で必要な場合は明示的にsortする。sortは安定とし、同値行は元の相対順を保ち、NULLは昇順・降順のどちらでも末尾に置く。 | group-by順を初出順やキー順に固定する方法もあるが、並べ替えコストや実装依存を増やす。表示順は利用側で明示する。 |
 | **Float64の特殊値** | NaNと正負Infinityの扱いはParquet/Float64相互運用で差が出るため、Phase 0の確定項目とする。推奨はMVP入力では有限値に限定し、非有限値を明示的な検証エラーにすること。 | 非有限値も受け入れると表現力は上がるが、比較・group-by・sort・集計・DuckDB変換で一貫した規則が必要になる。必要な実データがあれば受け入れ規則を先に定義する。 |
 | **行追加・売上更新** | 汎用の行追加は同一スキーマに限定し、既存行の末尾へ追加する。売上追加は既存IDの最大値+1。更新はIDで対象を特定し、該当なしはエラー。既存のcity/amount入力検証を維持する。 | TMDの`concat`は行方向の結合に対応するが、このMVPは列追加や型推論・型昇格を伴う一般的なconcatを実装しない。異なるスキーマの結合は対象外。 |
 | **エラー** | 未知列、型不一致、NULL制約違反、列長不一致、overflow、更新対象なし、未対応Parquet型は、成功値に置き換えず明示的なエラーにする。 | TMDの動的値・変換失敗とLeanの型付きエラーは設計が異なる。Clojure側の例外やcoercion規則の再現は互換目標に含めない。 |
 | **実行モデル** | Parquet読込時に対象データをLeanの列へ全件実体化し、MVPの表操作はLeanで実行する。 | TMDは大きなデータ向けのrow-group/batch処理も提供する。Lean側での全件実体化は実装を小さく保つ一方、メモリーと規模に制限がある。pushdown・streamingは別フェーズ。 |
+
+### 比較前の欠損処理
+
+操作名とコードは利用イメージであり、APIの構文は未確定。以下の契約は汎用Datasetと型付き層の両方に適用する。
+
+- `dropMissing`は指定列がNULLの行だけを除き、残った行の相対順と全列の値・列順を保つ。
+  対象列のNULL可否だけを不可に変更し、他列のNULL可否は変更しない。0行になってもスキーマを保持する。
+- `requireNonNull`は対象列の全行を検査し、NULLがあればエラー、なければ行・値・順序を変えず、
+  対象列のNULL可否を不可にする。空列は検査成功とする。どちらの操作も未知列はエラーとする。
+- 比較式には非nullableな列・値・式だけを渡す。NULL可列の直接比較やNULL可Boolをfilter述語にすることは許さない。
+  汎用Datasetでは行の評価前にスキーマ・式全体を検査してエラーとする（空表や短絡する式でも同じ）。
+  `isNotNull`とのANDでガードしても、その式の中で自動的に型を絞り込まない。
+  型付き層ではnullableな列を比較に使えないよう型で表す。欠損処理後の非nullable列を安全に使えることをMVPで検証する。
+- `isNull`/`isNotNull`相当の専用式はnullable列を受け取り、欠損位置を判定して必ずBoolを返す。
+  これは欠損をfalseへ暗黙変換した比較ではなく、欠損の有無を明示的に問う操作である。
+  集計におけるNULLの扱いは上表の集計契約に従い、二値のfilterとは別に考える。
+
+```lean
+-- 仮のAPI。amountはNULL可のInt64列。
+let present ← dataset.dropMissing "amount"
+let result ← present.filter (.ge (.column "amount") (.int64 1000))
+
+-- 欠損行を除外せず、欠損があればエラーにする別の方針
+let complete ← dataset.requireNonNull "amount"
+let result ← complete.filter (.ge (.column "amount") (.int64 1000))
+
+-- 欠損している行だけを明示的に選ぶ
+let missing ← dataset.filter (.isNull (.column "amount"))
+```
+
+`amount`が`[1200, NULL, 800]`なら、最初のfilterは`1200`の行だけを残し、
+`requireNonNull`はエラー、`isNull`はNULLの行だけを選ぶ。`dropMissing`後に比較を否定すると
+`800`の行が残り、NULLの行は既に除外されている。元Datasetはどの操作でも変更しない。
+複数列を使う条件では、どの列の欠損行を除くかを利用者がそれぞれ決める。特にORの前に行を除外すると、
+別の条件に合う行も失う可能性があるため、欠損行も残す必要があれば欠損行と非欠損行を明示的に別処理する。
+TMDの[欠損位置のAPI](https://techascent.github.io/tech.ml.dataset/tech.v3.dataset.column.html)や
+[missingに関する演算時の注意](https://techascent.github.io/tech.ml.dataset/200-quick-reference.html)を参考にするが、
+この二値の比較契約はLean MVP独自のものである。
 
 ### TMD機能との対応表
 
@@ -109,7 +148,7 @@ nullable列があるテスト用スキーマでは、NULL値を`Option`相当で
 | 既知スキーマのコンパイル時活用 | TMDの実行時Dataset・列型情報 | **直接対応なし**。TMDは実行時の列操作を提供する。Lean MVPではアプリ固有の型付きスキーマを別層に置き、TMD互換ではない型安全性の仮説を試す。 |
 | 順序付きスキーマ、列データ、列選択・削除・rename | 列名から列を扱うDataset、`select-columns`、`select`、`dissoc` | **概念対応**。TMDの`select-columns`も列順を後続の表示・直列化に反映する。Leanはさらに型・NULL可否を明示的なスキーマ契約にする。 |
 | NULLを含む列 | TMDのmissing値・missing-indexの仕組み | **値の意味は非互換**。Parquet上のNULLをLeanの明示的NULLへ変換する境界をテストする。TMD固有のmissing-index表現をLean側へ持ち込まない。 |
-| filter | `filter-column`、`filter` | **目的対応**。Leanは限定された型付き述語とunknownを除外する規則を持つ。TMDの任意Clojure関数やmissing値の振る舞いは再現しない。 |
+| 欠損処理・filter | `missing`、`drop-missing`、`filter-column`、`filter` | **目的対応**。TMDもmissing位置の取得・除去と述語によるfilterを提供する。Leanは比較前の欠損処理と二値の述語を契約とし、TMD各操作のmissing値規則や任意Clojure関数は再現しない。 |
 | 派生列 | `row-map`、列追加・更新 | **目的対応**。Leanは型検査可能な限定式を評価し、任意のLean関数やClojure関数は列式として受け取らない。 |
 | group-by / 集計 | `group-by`、`group-by->indexes`、`group-by-column-agg`、`descriptive-stats` | **機能の一部対応**。LeanはMVPでcount/sum/min/max/meanに限定し、NULL・空入力・overflow・戻り型を独自に固定する。TMDの統計機能全般は対象外。 |
 | sort / limit | `sort-by-column` / `sort-by`、`select-rows` | **目的対応**。安定性、NULL位置、同値行順はLean契約で決め、TMDとの同一順序は保証しない。 |
@@ -125,7 +164,7 @@ TMDと各操作の値が一致することを合格条件にする場合は、�
 
 - 上記の推奨契約を採用するか、代替案を採るかを記録し、特にFloat64のNaN/Infinity規則を決める。
 - 既知スキーマを型付き列スキーマで表す方針と、汎用Datasetからの変換規則（欠落列、追加列、型違い、NULL）を決める。
-- 空Dataset、NULLを含むfilter、全NULL集計、行数countと非NULL count、Int64 overflow、NULL group key、
+- 空Dataset、欠損処理と二値filter、全NULL集計、行数countと非NULL count、Int64 overflow、NULL group key、
   安定sort、スキーマ不一致の行追加を境界値テストとして列挙する。
 - Parquet読書きについて対象型とNULLの相互運用確認範囲を固定する。TMDのAPI互換を示唆する表現は使わない。
 - 完了した契約をPhase 1のSchema/Field/ColumnData不変条件と、Phase 4の純Leanテストへそのまま引き継ぐ。
@@ -151,12 +190,16 @@ C側でDataset全体のロジックを実装せず、CはDuckDB値の取得・�
 1. **Dataset単体**: 空表、列長不一致、重複列名、型不一致、NULL制約、列選択、rename/drop、
    filter順序、派生列、group-by、sort/limit、行追加を確認する。
 2. **既知スキーマ**: 型付き売上表への変換と売上操作がコンパイル・実行できること、必須列欠落・型違い・非nullable列のNULLを変換エラーにすること、nullable列のNULLを型付きで扱えることを確認する。
-3. **意味の境界**: NULL filter、全NULL集計、空表集計、Int64上下限とoverflow、未知列、
+3. **欠損とfilter**: `[1200, NULL, 800]`を使い、`dropMissing`後の行順・比較・否定、`requireNonNull`のエラー、
+   `isNull`による欠損行の選択と元Datasetの保持を確認する。対象外の列のNULLとスキーマは保持する。
+   欠損のない列と空表では`requireNonNull`が成功し、NULL可列の直接比較・NULL可Bool述語は空表でもエラーにする。
+   型付き層ではNULL可列の直接比較を型検査で拒否し、処理後の比較が使えることを確認する。
+4. **意味の境界**: 全NULL集計、空表集計、Int64上下限とoverflow、未知列、
    未対応DuckDB型をテストする。
-4. **FFI**: Bool/Int64/Float64/String/NULLの入力・出力、行列数、結果型と列名、SQLエラー後の接続再利用を確認する。
-5. **Parquet往復**: 各対象型、NULL可列、空表をDuckDBで書いて読み戻す。可能な環境では
+5. **FFI**: Bool/Int64/Float64/String/NULLの入力・出力、行列数、結果型と列名、SQLエラー後の接続再利用を確認する。
+6. **Parquet往復**: 各対象型、NULL可列、空表をDuckDBで書いて読み戻す。可能な環境では
    tech.ml.dataset等の別実装でも同じファイルを読み書きし、値とスキーマを比較する。
-6. **サンプル回帰**: `lake test` と `lake build` を実行し、新しい`/parquet-dataset/`で初期表示、
+7. **サンプル回帰**: `lake test` と `lake build` を実行し、新しい`/parquet-dataset/`で初期表示、
    集計、追加、更新、更新対象なし、再起動後の永続化を確認する。
    `/parquet-dataset/`の操作が`data/sales-dataset.parquet`だけを変更すること、
    `/parquet-ffi/`と`/parquet/`が従来どおり動作することを確認する。
