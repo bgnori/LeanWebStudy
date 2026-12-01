@@ -2,6 +2,8 @@
 
 [アプリStudy](./README.md) / [Parquetの利用方式](./parquet.md)
 
+範囲1を実装する場合の工程と完了条件は[Dataset汎用コアMVPの作業計画](./dataset-mvp-plan.md)を参照。
+
 ## 目的と前提
 
 Clojureの[tech.ml.dataset (TMD)](https://github.com/techascent/tech.ml.dataset)は、
@@ -82,15 +84,14 @@ API名を似せるだけでは達成できない。本提案では完全互換�
   すべての列名や列型がコンパイル時に分かるという意味の静的型安全性は約束しない。
 - 列データはBool、符号付きInt64、Float64、Stringから始め、NULLは値の代替値で表さず明示する。
   Date/Timestamp、Decimal、Binary、List/Struct等は要件が出た時点で個別に追加する。
-- 演算は任意のLean関数ではなく、比較・論理演算・算術・集約を表す限定的な式型で表現する。
-  これによりDuckDBへのSQL変換やParquet列のpushdownが可能な範囲を明示できる。
+- MVPの演算は小規模データ上でLeanが評価する。比較・論理演算・算術・集約は限定的な式型で表現し、
+  任意のLean関数やSQL式pushdownは含めない。将来のpushdownは実データ量を測ってから検討する。
 - NULLを含むfilter、count（全行か非NULL行か）、sumの空入力、整数overflow、型変換失敗の規則を決める。
   SQL、TMD、Leanの暗黙の規則に任せない。たとえばmeanの戻り型やNULL値の扱いも契約に含める。
 - 初期の入出力はParquetに限定し、対応する論理型・圧縮・ネストの範囲をテストで定義する。
   CSVやJSONの拡張子自動判別、TMDのparser-fn相当、全形式共通の推論は含めない。
-- DuckDBの実行・ファイルI/Oと、LeanのDataset契約を別モジュールに分ける。
-  ただしDuckDBを使う以上、式の実行結果やNULL規則がバックエンドに影響される点は文書化し、
-  外部実装との適合テストで契約を守る。
+- DuckDBのParquet I/OとLeanのDataset契約・操作を別モジュールに分ける。
+  DuckDBの読み書き時の型変換・NULL変換は外部実装との適合テストで契約を守る。
 
 この段階分けなら、範囲1だけでもParquet上の基本的な表操作を再利用できる一方、
 TMDの広い機能群を最初から抱え込まずに済む。ライブラリーとして複数の業務データを扱う計画が
@@ -115,12 +116,12 @@ Dataset.readParquet : FilePath → IO Dataset
 Dataset.select      : Dataset → Array ColumnName → Except Error Dataset
 Dataset.filter      : Dataset → Predicate → Except Error Dataset
 Dataset.withColumn  : Dataset → ColumnName → Expr → Except Error Dataset
-Dataset.groupBy     : Dataset → Array ColumnName → Array Aggregate → IO Dataset
+Dataset.groupBy     : Dataset → Array ColumnName → Array Aggregate → Except Error Dataset
 Dataset.writeParquet: Dataset → FilePath → IO Unit
 ```
 
-この例は固定したAPI仕様ではない。純粋なメモリー変換と、I/OまたはDuckDB実行を伴う操作を
-実際の評価コストに合わせて分ける。SQLが最適な処理を隠れて実行する場合には、それをAPI契約に明記する。
+この例は固定したAPI仕様ではない。MVPではParquet I/Oだけが外部実行を伴い、表操作は実体化済みDatasetに対する
+Leanの計算とする。SQL pushdownや遅延実行はこの範囲に含めない。
 
 ## 判断
 
