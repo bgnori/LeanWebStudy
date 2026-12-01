@@ -118,7 +118,7 @@ NULL可として読み込んだ列は、NULL不可の型付き列との照合で
 | **filter・比較** | 述語は必ず二値のBoolで、NOT/AND/ORも通常の二値論理とする。比較の対象はNULL不可の値に限定し、NULL可列は比較前に明示的に処理する。欠損判定の専用式はNULL可列から直接Boolを返せる。filterは入力の相対行順を維持する。 | SQLの３値論理は採用しない。`isNull`等による欠損の明示的な選択は可能だが、比較時にNULLをfalseへ暗黙変換しない。TMDの述語関数やmissingを含む操作とは同一規則を保証しない。 |
 | **集計** | 行数countと非NULL値countを別操作として扱う。sum/min/max/meanは対象となる非NULL値がなければNULL。meanはFloat64。Int64 sumのoverflowはエラー。group-byのNULLキーは1つのNULLグループにまとめる。0行のgroup-byはグループなし（ただし出力スキーマは保持）とする。 | DuckDBやTMDに寄せる案では、count・空入力・型昇格などの詳細な挙動確認が必要。MVPは共通の概念だけを採り、各関数の結果を独自に固定する。 |
 | **行順・sort** | filterと行追加は順序を保つ。group-by出力の順序は保証せず、画面で必要な場合は明示的にsortする。sortは安定とし、同値行は元の相対順を保ち、NULLは昇順・降順のどちらでも末尾に置く。 | group-by順を初出順やキー順に固定する方法もあるが、並べ替えコストや実装依存を増やす。表示順は利用側で明示する。 |
-| **Float64の特殊値** | 汎用DatasetのFloat64はLeanの`Float`で保持し、NaNと正負Infinityも値として受け入れる。NULLとは区別する。NaNを使う比較・演算・集計やNaNをキーに含むgroup-by・sortはエラーとし、演算や集計でNaNが生じた場合もエラーとする。 | LeanとDuckDBのNaN比較規則はいずれもそのまま採用しない。特殊値を含むParquet往復を検証し、Infinityを含む比較以外の操作の詳細は別途決める。 |
+| **Float64の特殊値** | 汎用DatasetのFloat64はLeanの`Float`で保持し、NaNと正負Infinityも値として受け入れる。NULLとは区別する。NaNを使う比較・演算・集計やNaNをキーに含むgroup-by・sortはエラーとし、演算や集計でNaNが生じた場合もエラーとする。 | LeanとDuckDBのNaN比較規則はいずれもそのまま採用しない。特殊値を含むParquet往復を検証し、Infinityを含むgroup-by・算術演算・集計の詳細は別途決める。 |
 | **行追加・売上更新** | 汎用の行追加は同一スキーマに限定し、既存行の末尾へ追加する。売上追加は既存IDの最大値+1。更新はIDで対象を特定し、該当なしはエラー。既存のcity/amount入力検証を維持する。 | TMDの`concat`は行方向の結合に対応するが、このMVPは列追加や型推論・型昇格を伴う一般的なconcatを実装しない。異なるスキーマの結合は対象外。 |
 | **エラー** | 未知列、型不一致、NULL制約違反、列長不一致、overflow、更新対象なし、未対応Parquet型は、成功値に置き換えず明示的なエラーにする。 | TMDの動的値・変換失敗とLeanの型付きエラーは設計が異なる。Clojure側の例外やcoercion規則の再現は互換目標に含めない。 |
 | **実行モデル** | Parquet読込時に対象データをLeanの列へ全件実体化し、MVPの表操作はLeanで実行する。 | TMDは大きなデータ向けのrow-group/batch処理も提供する。Lean側での全件実体化は実装を小さく保つ一方、メモリーと規模に制限がある。pushdown・streamingは別フェーズ。 |
@@ -147,7 +147,10 @@ MVPではいずれの比較規則も使わず、NaNを使う計算やNaNを生�
 - 正負Infinityと有限値の比較は受け入れ、`-Infinity < 有限値 < +Infinity`とする。
   等値比較ではInfinityと有限値は等しくない。比較は従来どおりNULL不可の値を対象とする。
   Infinity同士の比較も受け入れ、同符号のInfinityは等しく、`-Infinity < +Infinity`とする。
-  Infinityを含むsort・group-by・算術演算・集計の規則は別途決定する。
+- Infinityを含む列のsortは、上記の比較順に従い、昇順は`-Infinity → 有限値 → +Infinity → NULL`、
+  降順は`+Infinity → 有限値 → -Infinity → NULL`とする。NULLは両方向とも末尾に置き、
+  同値行の相対順を保持する。NaNをソートキーに含む場合は上記のとおりエラーとする。
+  Infinityを含むgroup-by・算術演算・集計の規則は別途決定する。
 
 ### 比較前の欠損処理
 
@@ -214,7 +217,8 @@ TMDと各操作の値が一致することを合格条件にする場合は、�
 
 - 上記の推奨契約を採用するか、代替案を採るかを記録する。Float64はLeanの`Float`で特殊値も保持し、
   NaNを使う計算やNaNを生じる計算をエラーにする方針、およびNULL不可のFloat64列に対する二値の`isNaN`判定を採用済みとする。
-  Infinityと有限値およびInfinity同士の比較を受け入れる方針も採用済みとし、Infinityを含む比較以外の操作の詳細を決める。
+  Infinityと有限値およびInfinity同士の比較と、Infinityを含むsortを受け入れる方針も採用済みとし、
+  Infinityを含むgroup-by・算術演算・集計の詳細を決める。
 - 既知スキーマを型付き列スキーマで表す方針と、残る汎用Datasetからの変換規則を決める。
   型付き売上表への変換時は想定外の追加列と両方向のNULL可否の不一致を拒否し、NULL可否の変換は別の明示的操作とする方針を採用済みとする。
   列は名前で照合し、列順の違いは受け入れる。型付き表を経由しても入力列順を保持し、
@@ -265,6 +269,7 @@ C側でDataset全体のロジックを実装せず、CはDuckDB値の取得・�
    NULL可列とFloat64以外の列は空表でも拒否し、欠損処理後のNULL不可列では利用できることを確認する。
    正負Infinityと有限値の比較について、両方の左右順で大小・等値の結果が上記規則に従うことを確認する。
    Infinity同士の比較について、同符号で等しく、異符号では`-Infinity < +Infinity`となることを確認する。
+   正負Infinity・有限値・NULLを含む列の昇順と降順のsortが上記順序となり、同符号のInfinityを含む同値行の相対順を保持することを確認する。
 5. **FFI**: Bool/Int64/Float64/String/NULLの入力・出力、行列数、結果型と列名、SQLエラー後の接続再利用を確認する。
 6. **Parquet往復**: 各対象型、NULL可列、空表をDuckDBで書いて読み戻す。列名・列順・型・値と、
    取得可能なNULL可否の保持を確認する。NULL可否が不明な場合はNULL可として読まれ、
