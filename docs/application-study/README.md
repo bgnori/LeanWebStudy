@@ -18,6 +18,7 @@ Std HTTP・Lithe、HTML生成、SQLite・MapleSQL、動的ページ更新、
 | 保存・再読み込み・DB変更の反映を理解する | [モジュール更新の調査](./module-reload.md) |
 | Parquetの利用方式とCLIからC APIへの移行を検討する | [Parquet方式の調査](./parquet.md) |
 | LeanからDuckDBへ型検証付きクエリを渡し、入力・結果を検証する方針を確認する | [DuckDBクエリビルダーの方針](./duckdb-query-builder.md) |
+| DuckDBクエリビルダー方針の実装前に決めるべき事項を確認する | [方針レビュー](./duckdb-query-builder-review.md) |
 | 以前のDataset実装案・MVP計画を確認する | [当初の実装案](./archive/dataset-original-design.md) / [MVP作業計画](./archive/dataset-mvp-plan.md)（アーカイブ） |
 | チャット・Pongを使い、WebSocketとSSEを比較する | [通信方式の選定と使い方](./websocket-chat.md) |
 | なぜStd拡張の研究へ派生したかを知る | [リスク・コスト分析](./websocket-risk-return-report.md) |
