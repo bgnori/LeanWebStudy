@@ -12,11 +12,10 @@ abbrev Output : Schema := [city, orders, revenue]
 
 def topCities (file : System.FilePath) : Query Output :=
   let input : Query Input := .parquet Input file
-  let filtered := input.filterInt32Ge (.there .here) 1000
-  let grouped : Query Output := filtered.groupSum .here (.there .here) "city" "orders" "revenue"
-  let ordered := grouped.orderBy [
-    { field := revenue, column := .there (.there .here), ascending := false },
-    { field := city, column := .here, ascending := true }]
+  let filtered := input.filterInt32Ge (Column.named "amount") 1000
+  let grouped : Query Output :=
+    filtered.groupSum (Column.named "city") (Column.named "amount") "city" "orders" "revenue"
+  let ordered := grouped.orderBy [SortKey.desc "revenue", SortKey.asc "city"]
   ordered.limit 10
 
 end LeanWebStudy.QueryBuilder.Sales

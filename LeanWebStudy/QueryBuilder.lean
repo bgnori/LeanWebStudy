@@ -16,6 +16,18 @@ inductive Column : Schema → Field → Type where
   | here : Column (field :: rest) field
   | there : Column rest field → Column (other :: rest) field
 
+def Column.find? (name : String) : (schema : Schema) →
+    Option (Sigma (fun field => Column schema field))
+  | [] => none
+  | field :: rest =>
+    if field.name == name then some ⟨field, .here⟩
+    else (Column.find? name rest).map fun ⟨field, column⟩ => ⟨field, .there column⟩
+
+def Column.named {schema : Schema} (name : String)
+    (found : (Column.find? name schema).isSome = true := by decide) :
+    Column schema ((Column.find? name schema).get found).1 :=
+  ((Column.find? name schema).get found).2
+
 inductive Projection (input : Schema) : Schema → Type where
   | nil : Projection input []
   | cons (column : Column input field) (name : String)
@@ -26,6 +38,18 @@ structure SortKey (schema : Schema) where
   field : Field
   column : Column schema field
   ascending : Bool
+
+def SortKey.asc {schema : Schema} (name : String)
+    (found : (Column.find? name schema).isSome = true := by decide) : SortKey schema :=
+  { field := ((Column.find? name schema).get found).1
+    column := Column.named name found
+    ascending := true }
+
+def SortKey.desc {schema : Schema} (name : String)
+    (found : (Column.find? name schema).isSome = true := by decide) : SortKey schema :=
+  { field := ((Column.find? name schema).get found).1
+    column := Column.named name found
+    ascending := false }
 
 inductive Query : Schema → Type where
   | parquet (schema : Schema) (file : System.FilePath) : Query schema

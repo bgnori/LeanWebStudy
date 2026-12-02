@@ -348,12 +348,36 @@ example (_query : Query Sales.Input) : True := by
     have _ := _query.filterInt32Ge (Column.here : Column Sales.Input Sales.city) 1000
   trivial
 
+example (_query : Query Sales.Input) : True := by
+  fail_if_success
+    have _ := _query.filterInt32Ge (Column.named "city") 1000
+  fail_if_success
+    have _ : Column Sales.Input Sales.city := Column.named "missing"
+  fail_if_success
+    have _ : SortKey Sales.Input := SortKey.asc "CITY"
+  trivial
+
 example : True := by
   let selected : Query [Sales.city] :=
     (Query.parquet Sales.Input "unused").select (.cons .here "city" .nil)
   fail_if_success
     have _ := selected.filterInt32Ge .here 1000
   trivial
+
+example : True := by
+  let selected : Query [{ Sales.city with name := "place" }] :=
+    (Query.parquet Sales.Input "unused").select (.cons (Column.named "city") "place" .nil)
+  have _ := selected.orderBy [SortKey.asc "place"]
+  fail_if_success
+    have _ := selected.orderBy [SortKey.asc "city"]
+  trivial
+
+def reorderedTopCities (file : System.FilePath) : Query Sales.Output :=
+  let input : Query [Sales.amount, Sales.city] := .parquet [Sales.amount, Sales.city] file
+  let filtered := input.filterInt32Ge (Column.named "amount") 1000
+  let grouped : Query Sales.Output :=
+    filtered.groupSum (Column.named "city") (Column.named "amount") "city" "orders" "revenue"
+  (grouped.orderBy [SortKey.desc "revenue", SortKey.asc "city"]).limit 10
 
 def unpack (row : Row Sales.Output) : Option String × Int × Option Int :=
   match row with
@@ -387,12 +411,14 @@ def test (duck : ParquetFFI.Connection) : IO Unit :=
         (some "A", 2, some 2500), (some "D", 1, some 2000),
         (some "E", 1, some 2000), (none, 1, some 2000)] do
       throw (IO.userError s!"Unexpected typed query result: {repr result}")
+    let reordered ← (reorderedTopCities file).execute duck
+    unless reordered.map unpack == result.map unpack do
+      throw (IO.userError "Named columns must preserve results after schema reordering")
 
     let input : Query Sales.Input := .parquet Sales.Input file
     let grouped : Query Sales.Output :=
-      input.groupSum .here (.there .here) "city" "orders" "revenue"
-    let allGroups ← (grouped.orderBy [{
-      field := Sales.city, column := .here, ascending := true }]).execute duck
+      input.groupSum (Column.named "city") (Column.named "amount") "city" "orders" "revenue"
+    let allGroups ← (grouped.orderBy [SortKey.asc "city"]).execute duck
     unless allGroups.map unpack == #[
         (some "A", 2, some 2500), (some "B", 1, none),
         (some "C", 1, some 999), (some "D", 1, some 2000),
@@ -405,8 +431,9 @@ def test (duck : ParquetFFI.Connection) : IO Unit :=
     let empty ← (Sales.topCities file |>.limit 0).execute duck
     unless empty.isEmpty do
       throw (IO.userError "limit 0 must return no rows")
-    let cities : Query [Sales.city] := input.select (.cons .here "city" .nil)
-    let cityRows ← (cities.limit 1).execute duck
+    let cities : Query [{ Sales.city with name := "place" }] :=
+      input.select (.cons (Column.named "city") "place" .nil)
+    let cityRows ← (cities.orderBy [SortKey.asc "place"] |>.limit 1).execute duck
     match cityRows.toList with
     | [.cons (.string "A") .nil] => pure ()
     | _ => throw (IO.userError s!"Unexpected projected result: {repr cityRows}")
@@ -429,7 +456,8 @@ def test (duck : ParquetFFI.Connection) : IO Unit :=
     let quotedInput : Query [quotedCity, quotedAmount] :=
       .parquet [quotedCity, quotedAmount] file
     let quotedQuery : Query Sales.Output :=
-      quotedInput.groupSum .here (.there .here) "city" "orders" "revenue"
+      quotedInput.groupSum (Column.named "city\"name") (Column.named "order")
+        "city" "orders" "revenue"
     unless (← quotedQuery.execute duck).map unpack == #[(some "O'Brien", 1, some 1000)] do
       throw (IO.userError "Quoted identifiers and values must round-trip")
 
