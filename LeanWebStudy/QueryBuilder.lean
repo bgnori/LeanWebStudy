@@ -112,6 +112,22 @@ inductive Predicate (schema : Schema) where
       (value : Int)
   | and (left right : Predicate schema)
 
+inductive JoinColumn (leftSchema rightSchema : Schema) where
+  | left (column : Column leftSchema field) (name : String)
+  | right (column : Column rightSchema field) (name : String)
+
+def JoinColumn.field : JoinColumn leftSchema rightSchema → Field
+  | .left (field := field) _ name => { field with name }
+  | .right (field := field) _ name => { field with name }
+
+def JoinColumn.keepLeft {leftSchema rightSchema : Schema} {field : Field}
+    (column : Column leftSchema field) : JoinColumn leftSchema rightSchema :=
+  .left column field.name
+
+def JoinColumn.keepRight {leftSchema rightSchema : Schema} {field : Field}
+    (column : Column rightSchema field) : JoinColumn leftSchema rightSchema :=
+  .right column field.name
+
 inductive Query : Schema → Type where
   | parquet (schema : Schema) (file : System.FilePath) : Query schema
   | filterInt32Ge (input : Query schema)
@@ -122,6 +138,11 @@ inductive Query : Schema → Type where
       (value : Int) : Query schema
   | filter (input : Query schema) (predicate : Predicate schema) : Query schema
   | select (input : Query schema) (columns : Projection schema output) : Query output
+  | innerJoin (left : Query leftSchema) (right : Query rightSchema)
+      (leftKey : Column leftSchema { name := leftName, type := type, nullable := leftNullable })
+      (rightKey : Column rightSchema { name := rightName, type := type, nullable := rightNullable })
+      (columns : List (JoinColumn leftSchema rightSchema)) :
+      Query (columns.map JoinColumn.field)
   | aggregate (input : Query schema) (key : Column schema field)
       (keyName : String) (items : List (AggregateItem schema)) :
       Query ({ field with name := keyName } :: items.map AggregateItem.field)
@@ -218,6 +239,12 @@ private def projectionSql : Projection input output → List String
   | @Projection.cons _ field _ _ name tail =>
     (quoteIdentifier field.name ++ " AS " ++ quoteIdentifier name) :: projectionSql tail
 
+private def joinColumnSql : JoinColumn leftSchema rightSchema → String
+  | .left (field := field) _ name =>
+    "join_left." ++ quoteIdentifier field.name ++ " AS " ++ quoteIdentifier name
+  | .right (field := field) _ name =>
+    "join_right." ++ quoteIdentifier field.name ++ " AS " ++ quoteIdentifier name
+
 private def sumSql : SumExpr schema → String
   | .int32 (name := name) _ => "sum(" ++ quoteIdentifier name ++ ")"
 
@@ -283,6 +310,17 @@ private def render : Query schema → Except String Rendered
     if projections.isEmpty then throw "projection must not be empty"
     pure { result with sql := "SELECT " ++ String.intercalate ", " projections ++
       s!" FROM ({result.sql}) AS source" }
+  | .innerJoin left right (leftName := leftName) (rightName := rightName) _ _ columns => do
+    let left ← render left
+    let right ← render right
+    validateNames (columns.map JoinColumn.field)
+    if columns.isEmpty then throw "projection must not be empty"
+    let projections := columns.map joinColumnSql
+    pure {
+      sql := "SELECT " ++ String.intercalate ", " projections ++
+        s!" FROM ({left.sql}) AS join_left INNER JOIN ({right.sql}) AS join_right ON " ++
+        s!"join_left.{quoteIdentifier leftName} = join_right.{quoteIdentifier rightName}"
+      params := left.params ++ right.params }
   | .aggregate input (field := field) _ keyName items => do
     let result ← render input
     validateNames ({ field with name := keyName } :: items.map AggregateItem.field)
@@ -306,15 +344,16 @@ private def render : Query schema → Except String Rendered
       sql := s!"SELECT * FROM ({result.sql}) AS source LIMIT ?::BIGINT"
       params := result.params.push (some (.int64 (Int.ofNat count))) }
 
-private def source : Query schema → System.FilePath × Schema
-  | .parquet schema file => (file, schema)
-  | .filterInt32Ge input _ _ => source input
-  | .filterInt64Ge input _ _ => source input
-  | .filter input _ => source input
-  | .select input _ => source input
-  | .aggregate input _ _ _ => source input
-  | .orderBy input _ => source input
-  | .limit input _ => source input
+private def sources : Query schema → List (System.FilePath × Schema)
+  | .parquet schema file => [(file, schema)]
+  | .filterInt32Ge input _ _ => sources input
+  | .filterInt64Ge input _ _ => sources input
+  | .filter input _ => sources input
+  | .select input _ => sources input
+  | .innerJoin left right _ _ _ => sources left ++ sources right
+  | .aggregate input _ _ _ => sources input
+  | .orderBy input _ => sources input
+  | .limit input _ => sources input
 
 private def sqlType : DataType → String
   | .bool => "BOOLEAN"
@@ -410,15 +449,15 @@ def Query.execute (connection : LeanWebStudy.ParquetFFI.Connection) (query : Que
   match validateNames schema with
   | .ok _ => pure ()
   | .error error => throw (IO.userError s!"Invalid result schema: {error}")
-  let (file, inputSchema) := source query
-  let metadata ← try
-    DuckDB.executeDataset connection "DESCRIBE SELECT * FROM read_parquet(?)"
-      #[some (.string file.toString)]
-  catch error =>
-    throw (IO.userError s!"Input schema inspection failed: {error}")
-  match validateInput inputSchema metadata with
-  | .ok _ => pure ()
-  | .error error => throw (IO.userError s!"Input schema mismatch: {error}")
+  for (file, inputSchema) in sources query do
+    let metadata ← try
+      DuckDB.executeDataset connection "DESCRIBE SELECT * FROM read_parquet(?)"
+        #[some (.string file.toString)]
+    catch error =>
+      throw (IO.userError s!"Input schema inspection failed: {file}: {error}")
+    match validateInput inputSchema metadata with
+    | .ok _ => pure ()
+    | .error error => throw (IO.userError s!"Input schema mismatch: {file}: {error}")
   let result ← try
     DuckDB.executeDataset connection rendered.sql rendered.params
   catch error =>

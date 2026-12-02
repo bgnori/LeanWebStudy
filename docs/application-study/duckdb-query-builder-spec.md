@@ -6,7 +6,7 @@
 
 これは新方式の**初期仕様**であり、全て実装済みという意味ではない。Leanで型付きの分析を組み立て、DuckDBに実行させ、入力と結果を実行時に照合する。Ibisは遅延評価と表操作の参考、Kyselyは型付き列参照の参考とし、どちらの記法やAPIもそのまま再現しない。
 
-初期対象は、単一のローカルParquetファイルを読む、読み取り専用の分析である。スキーマ宣言、列選択、filter、単一キーのgroupBy、count・sum、sort、limitと結果取得を対象とする。既存の売上分析を表せることを最初の受入例とする。JOIN、複数ファイル、書込、動的スキーマ、任意SQL、ストリーミングは対象外とする。
+初期対象は、単一のローカルParquetファイルを読む、読み取り専用の分析である。スキーマ宣言、列選択、filter、単一キーのgroupBy、count・sum、sort、limitと結果取得を対象とする。既存の売上分析を表せることを最初の受入例とする。これに加え、JOINを必要とする利用例のため、２入力の単一キーによる内部結合を実証する。外部結合、複数ファイルをまとめて一つの表として読む操作、書込、動的スキーマ、任意SQL、ストリーミングは対象外とする。
 
 画面や既存APIの置換・追加、旧POSTの扱いはこの仕様では決めない。旧Dataset・分析サンプルの契約を新方式の互換性要件とはしない。既存コードと画面の挙動は、実装変更されるまでは変わらない。
 
@@ -51,6 +51,47 @@ input.filter ((Predicate.stringEq (col city) "A").and
 
 `Predicate.stringEq`は`VARCHAR`の等値比較、`Predicate.int32Ge`・`Predicate.int64Ge`は各整数型の`>=`を表し、`and`で入れ子にできる。型や現在のスキーマに合わない列・値は型検査時に拒否される。比較値はパラメーターとして渡し、整数の範囲外は実行前に拒否する。DuckDBのSQL三値論理に従ってANDを評価し、真となる行のみを残す。比較やANDがNULLを含んでも、filter前に入力全体のNULLを拒否したり、結果スキーマのNULL可否を絞り込んだりしない。
 
+### JOINの実証
+
+`Sales.salesWithRegion salesFile citiesFile`は、売上`[city, amount]`と都市マスタ`[city, region]`の２つのParquetを`city`で内部結合する。
+
+```lean
+sales.innerJoin cities (col city) (col city) [
+  JoinColumn.keepLeft (col city),
+  JoinColumn.keepLeft (col amount),
+  JoinColumn.keepRight (col region)]
+```
+
+両方の`city`はそれぞれの入力スキーマ上で参照する。結合キーのDuckDB型は一致する必要があり、NULL可否が異なるキーは使用できる。`=`による結合のためNULL同士は一致せず、キーの重複は対応する行の組み合わせを返す。結合後のNULL可否は入力から絞り込まない。
+
+出力列はJOIN時に左右を指定して選ぶ。両方の同名列が必要なら`.left (col city) "sales_city"`・`.right (col city) "master_city"`のように別名を付ける。空の選択と重複・空の出力名は実行前に拒否する。結合後のfilter・groupByや、別の入力との内部結合も可能である。各入力の宣言スキーマをそれぞれ実行前に照合し、どのファイルで失敗したかをエラーに含める。
+
+再現用データは、空の一時ディレクトリでDuckDBから次のSQLを実行すると作れる。`COPY`先には既存ファイルを指定しないこと。
+
+```sql
+COPY (SELECT * FROM (VALUES
+  ('A', 1000::INTEGER), ('A', 1500::INTEGER),
+  ('B', 2000::INTEGER), (NULL::VARCHAR, 999::INTEGER)
+) AS sales(city, amount)) TO 'sales-join.parquet' (FORMAT PARQUET);
+
+COPY (SELECT * FROM (VALUES
+  ('A', 'East'), ('A', 'West'), (NULL::VARCHAR, 'Unknown')
+) AS cities(city, region)) TO 'cities-join.parquet' (FORMAT PARQUET);
+```
+
+同じディレクトリから、接続を渡して実行できる。
+
+```lean
+import LeanWebStudy.QueryBuilder.Sales
+open LeanWebStudy.QueryBuilder
+
+def runJoin (connection : LeanWebStudy.ParquetFFI.Connection) :
+    IO (Array (Row Sales.SalesWithRegion)) :=
+  (Sales.salesWithRegion "sales-join.parquet" "cities-join.parquet").execute connection
+```
+
+結果はAの２つの売上と２つの地域の組み合わせ４行である。BとNULLの都市は一致しない。行順は保証しない。
+
 実証の呼出例は次のとおり。`topCities`は型付き`Row`配列を返す。
 
 ```lean
@@ -75,7 +116,7 @@ def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
 
 構造体への変換自体は明示的に書く必要がある。また、Leanの型クラス推論が`row.get`の戻り型を自動で展開できず、比較などでは`let value : Option String := row.get (col Sales.city)`のような型注釈が必要な場合がある。
 
-[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、条件式の合成、集計後のfilter・select、名前による結果値の取得と構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
+[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、条件式の合成、内部結合と各入力の照合、集計後のfilter・select、名前による結果値の取得と構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
 
 この実証が実装するfilterは`VARCHAR`列の等値比較、`INTEGER`・`BIGINT`列の`>=`とそれらのANDに限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 
@@ -168,7 +209,7 @@ LIMIT 10
 3. **結果:** 0行でも列数・列名・順序・DuckDB型を期待する結果スキーマと照合し、各値のNULLと整数範囲を確認する。型情報を取得できない・型が違う・変換できない場合はエラー。正常な0行は空配列として返す。
 4. **失敗:** ファイル・入力スキーマ・DuckDBの準備／実行・結果スキーマ・値変換の失敗を区別できるエラーとして返す。失敗を空配列や既定値に変換せず、部分結果も返さない。具体的なLeanのエラー型や画面での表示は実装時に決める。
 
-スキーマ照合と分析を別々に行う場合を含め、**呼出側が実行中の入力ファイルを変更しないことを前提とする**。外部ファイルの同一スナップショット確保・変更検出は初期対象外であり、前提に違反した場合の結果は保証しない。複数回読込をトランザクションだけで固定できるとは仮定しない。
+スキーマ照合と分析を別々に行う場合を含め、**呼出側が実行中の各入力ファイルを変更しないことを前提とする**。外部ファイルの同一スナップショット確保・変更検出は初期対象外であり、前提に違反した場合の結果は保証しない。複数回読込をトランザクションだけで固定できるとは仮定しない。
 
 値はパラメーターとして渡し、列名・別名は識別子として適切に引用する。パスもパラメーターとして渡せる場所ではバインドし、そうでなければSQLリテラルとして安全に扱う。NULを含むSQL・識別子・パスは拒否する。値と識別子を同じ引用規則で扱わない。
 
@@ -196,4 +237,4 @@ NULLを含むキーの順序、同順位の第2キー、`limit 0`、SQLエラー
 - Web画面・既存APIへの適用対象、移行時の表示・テスト更新。
 - 型付きFFIの再利用・拡張方法。実証は既存FFIを使い、SQLで`HUGEINT`の合計を`BIGINT`にcastする。現行のFFIは`HUGEINT`をLeanに取得できず、結果を全件配列に保持する。
 - 入力規模・結果件数の上限、メモリー・I/O・時間の目標、同時実行とキャンセル。初期版の結果は全件配列として返すが、無制限の資源使用を安全と保証するものではない。
-- 将来の非nullable入力、動的スキーマ、複数ファイルや外部ファイル変更を許す場合の照合・一貫性。
+- 将来の非nullable入力、動的スキーマ、複数ファイルを一つの表として読む場合や外部ファイル変更を許す場合の照合・一貫性。

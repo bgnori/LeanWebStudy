@@ -6,10 +6,13 @@ def city : Field := { name := "city", type := .string, nullable := true }
 def amount : Field := { name := "amount", type := .int32, nullable := true }
 def orders : Field := { name := "orders", type := .int64, nullable := false }
 def revenue : Field := { name := "revenue", type := .int64, nullable := true }
+def region : Field := { name := "region", type := .string, nullable := true }
 
 abbrev Input : Schema := [city, amount]
 abbrev Output : Schema := [city, orders, revenue]
 abbrev RevenueOutput : Schema := [city, revenue]
+abbrev CityInput : Schema := [city, region]
+abbrev SalesWithRegion : Schema := [city, amount, region]
 
 structure CityRevenue where
   city : Option String
@@ -33,6 +36,14 @@ def salesInCity (file : System.FilePath) (cityName : String) (minimum : Int) : Q
   let input : Query Input := .parquet Input file
   input.filter ((Predicate.stringEq (col city) cityName).and
     (Predicate.int32Ge (col amount) minimum))
+
+def salesWithRegion (salesFile citiesFile : System.FilePath) : Query SalesWithRegion :=
+  let sales : Query Input := .parquet Input salesFile
+  let cities : Query CityInput := .parquet CityInput citiesFile
+  sales.innerJoin cities (col city) (col city) [
+    JoinColumn.keepLeft (col city),
+    JoinColumn.keepLeft (col amount),
+    JoinColumn.keepRight (col region)]
 
 def citiesByMinimumRevenue (file : System.FilePath) (minimum : Int) : Query RevenueOutput :=
   let input : Query Input := .parquet Input file

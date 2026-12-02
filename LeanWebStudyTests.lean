@@ -471,6 +471,29 @@ example (row : Row [{ Sales.city with name := "place" }, Sales.revenue]) : True 
     have _ := row.get (col Sales.city)
   trivial
 
+example (_sales : Query Sales.Input) (_cities : Query Sales.CityInput) : True := by
+  have _ : Query Sales.SalesWithRegion := _sales.innerJoin _cities
+    (col Sales.city) (col Sales.city) [
+      JoinColumn.keepLeft (col Sales.city), JoinColumn.keepLeft (col Sales.amount),
+      JoinColumn.keepRight (col Sales.region)]
+  fail_if_success
+    have _ := _sales.innerJoin _cities (col Sales.amount) (col Sales.city)
+      [JoinColumn.keepLeft (col Sales.city)]
+  fail_if_success
+    have _ := _sales.innerJoin _cities (col Sales.city) (col Sales.city)
+      [JoinColumn.keepLeft (col Sales.region)]
+  fail_if_success
+    have _ := _sales.innerJoin _cities (col Sales.city) (col Sales.city)
+      [JoinColumn.keepRight (col Sales.amount)]
+  trivial
+
+example (_grouped : Query Sales.Output)
+    (_other : Query [{ name := "number", type := .int64, nullable := true }]) : True := by
+  have _ := _grouped.innerJoin _other (col Sales.orders)
+    (col { name := "number", type := .int64, nullable := true }) [
+      JoinColumn.keepLeft (col Sales.orders)]
+  trivial
+
 example : (Cell.toLean (.bool false : Cell .bool false)) = false := rfl
 example : (Cell.toLean (.int32 7 : Cell .int32 true)) = some (7 : Int) := rfl
 
@@ -616,6 +639,152 @@ def testRowAccess : IO Unit := do
   let place : Option String := renamed.get (col { Sales.city with name := "place" })
   unless place == some "A" do
     throw (IO.userError "Named row access must use the selected alias")
+
+def unpackJoined (row : Row Sales.SalesWithRegion) :
+    Option String × Option Int × Option String :=
+  (row.get (col Sales.city), row.get (col Sales.amount), row.get (col Sales.region))
+
+def testJoinResults (duck : ParquetFFI.Connection) (salesFile citiesFile : System.FilePath) :
+    IO Unit := do
+  let query := Sales.salesWithRegion salesFile citiesFile
+  let rows ← (query.orderBy [SortKey.ascColumn (col Sales.city),
+    SortKey.ascColumn (col Sales.amount), SortKey.ascColumn (col Sales.region)]).execute duck
+  unless rows.map unpackJoined == #[
+      (some "A", some 1000, some "East"), (some "A", some 1000, some "West"),
+      (some "A", some 1500, some "East"), (some "A", some 1500, some "West"),
+      (some "A", none, some "East"), (some "A", none, some "West"),
+      (some "O'Brien", some 3000, none)] do
+    throw (IO.userError s!"Unexpected inner join result: {repr rows}")
+  let grouped : Query [Sales.region, Sales.orders] :=
+    (query.groupBy (col Sales.region)).aggregate [countRows.as Sales.orders]
+  let totals ← (grouped.orderBy [SortKey.ascColumn (col Sales.region)]).execute duck
+  match totals.toList with
+  | [.cons (.string "East") (.cons (.int64 3) .nil),
+     .cons (.string "West") (.cons (.int64 3) .nil),
+     .cons .null (.cons (.int64 1) .nil)] => pure ()
+  | _ => throw (IO.userError s!"Unexpected post-join aggregation: {repr totals}")
+
+def testJoinComposition (duck : ParquetFFI.Connection) (salesFile citiesFile : System.FilePath) :
+    IO Unit := do
+  let sales : Query Sales.Input :=
+    (Query.parquet Sales.Input salesFile).filterInt32Ge (col Sales.amount) 1200
+  let cities : Query Sales.CityInput :=
+    (Query.parquet Sales.CityInput citiesFile).filter (Predicate.stringEq (col Sales.region) "West")
+  let joined : Query [{ Sales.city with name := "sales_city" }, Sales.amount,
+      { Sales.city with name := "master_city" }, Sales.region] :=
+    sales.innerJoin cities (col Sales.city) (col Sales.city) [
+      .left (col Sales.city) "sales_city", JoinColumn.keepLeft (col Sales.amount),
+      .right (col Sales.city) "master_city", JoinColumn.keepRight (col Sales.region)]
+  let filtered := joined.filterInt32Ge (col Sales.amount) 1300
+  match (← (filtered.limit 1).execute duck).toList with
+  | [.cons (.string "A") (.cons (.int32 1500) (.cons (.string "A")
+      (.cons (.string "West") .nil)))] => pure ()
+  | rows => throw (IO.userError s!"Unexpected filtered join result: {repr rows}")
+  let emptyProjection := sales.innerJoin cities (col Sales.city) (col Sales.city) []
+  expectFailure (emptyProjection.execute duck) "projection must not be empty"
+  let duplicate := sales.innerJoin cities (col Sales.city) (col Sales.city) [
+    JoinColumn.keepLeft (col Sales.city), JoinColumn.keepRight (col Sales.city)]
+  expectFailure (duplicate.execute duck) "duplicate or ambiguous column name"
+
+def testJoinInputs (duck : ParquetFFI.Connection)
+    (salesFile citiesFile missing : System.FilePath) : IO Unit := do
+  let missingRight := Sales.salesWithRegion salesFile missing
+  expectFailure (missingRight.execute duck) "Input schema inspection failed"
+  expectFailure (missingRight.execute duck) missing.toString
+  expectFailure ((Sales.salesWithRegion missing citiesFile).execute duck)
+    "Input schema inspection failed"
+  let schema : Dataset.Schema := { fields := #[
+    { name := "city", type := .string, nullable := true },
+    { name := "region", type := .int32, nullable := true }] }
+  let dataset ← match Dataset.empty schema with
+    | .ok dataset => pure dataset
+    | .error error => throw (IO.userError error)
+  let wrongFile := citiesFile.withExtension "wrong.parquet"
+  Dataset.DuckDB.writeParquet duck wrongFile dataset
+  expectFailure ((Sales.salesWithRegion salesFile wrongFile).execute duck)
+    "input column type mismatch: region"
+  expectFailure ((Sales.salesWithRegion salesFile salesFile).execute duck)
+    "missing input column: region"
+
+def testEmptyJoin (duck : ParquetFFI.Connection)
+    (salesFile emptyFile missing : System.FilePath) : IO Unit := do
+  let emptySchema : Dataset.Schema := { fields := #[
+    { name := "city", type := .string, nullable := true },
+    { name := "region", type := .string, nullable := true }] }
+  let empty ← match Dataset.empty emptySchema with
+    | .ok dataset => pure dataset
+    | .error error => throw (IO.userError error)
+  Dataset.DuckDB.writeParquet duck emptyFile empty
+  unless (← (Sales.salesWithRegion salesFile emptyFile).execute duck).isEmpty do
+    throw (IO.userError "Joining an empty input must return no rows")
+  expectFailure ((Sales.salesWithRegion missing emptyFile).execute duck)
+    "Input schema inspection failed"
+
+def testNestedJoin (duck : ParquetFFI.Connection)
+    (salesFile citiesFile missing : System.FilePath) : IO Unit := do
+  let joined := Sales.salesWithRegion salesFile citiesFile
+  let cities : Query Sales.CityInput := .parquet Sales.CityInput citiesFile
+  let nested : Query [Sales.city, Sales.region] :=
+    joined.innerJoin cities (col Sales.city) (col Sales.city) [
+      JoinColumn.keepLeft (col Sales.city), JoinColumn.keepRight (col Sales.region)]
+  unless (← nested.execute duck).size == 13 do
+    throw (IO.userError "Nested joins must preserve the matching pairs from both joins")
+  let missingCities : Query Sales.CityInput := .parquet Sales.CityInput missing
+  let invalid := joined.innerJoin missingCities (col Sales.city) (col Sales.city) [
+    JoinColumn.keepLeft (col Sales.city)]
+  expectFailure (invalid.execute duck) "Input schema inspection failed"
+
+def testJoinQuotedNames (duck : ParquetFFI.Connection)
+    (salesFile citiesFile : System.FilePath) : IO Unit := do
+  let schema : Dataset.Schema := { fields := #[
+    { name := quotedCity.name, type := .string, nullable := true },
+    { name := "region", type := .string, nullable := true }] }
+  let cities ← match Dataset.fromRows schema #[
+      #[some (.string "O'Brien"), some (.string "East")]] with
+    | .ok dataset => pure dataset
+    | .error error => throw (IO.userError error)
+  Dataset.DuckDB.writeParquet duck citiesFile cities
+  let sales : Query Sales.Input := .parquet Sales.Input salesFile
+  let cities : Query [quotedCity, Sales.region] := .parquet [quotedCity, Sales.region] citiesFile
+  let query : Query [Sales.city, { Sales.region with name := "area\"name" }] :=
+    sales.innerJoin cities (col Sales.city) (col quotedCity) [
+      JoinColumn.keepLeft (col Sales.city), .right (col Sales.region) "area\"name"]
+  match (← query.execute duck).toList with
+  | [.cons (.string "O'Brien") (.cons (.string "East") .nil)] => pure ()
+  | rows => throw (IO.userError s!"Quoted join identifiers did not round-trip: {repr rows}")
+
+def testJoins (duck : ParquetFFI.Connection) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let salesFile := dir / "sales'join.parquet"
+    let citiesFile := dir / "city'join.parquet"
+    let sales ← match Dataset.fromRows analysisSchema #[
+        #[some (.string "A"), some (.int32 1000)],
+        #[some (.string "A"), some (.int32 1500)],
+        #[some (.string "A"), none],
+        #[some (.string "B"), some (.int32 2000)],
+        #[none, some (.int32 999)],
+        #[some (.string "O'Brien"), some (.int32 3000)]] with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    let schema : Dataset.Schema := { fields := #[
+      { name := "city", type := .string, nullable := true },
+      { name := "region", type := .string, nullable := true }] }
+    let cities ← match Dataset.fromRows schema #[
+        #[some (.string "A"), some (.string "East")],
+        #[some (.string "A"), some (.string "West")],
+        #[none, some (.string "Unknown")],
+        #[some (.string "C"), some (.string "East")],
+        #[some (.string "O'Brien"), none]] with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck salesFile sales
+    Dataset.DuckDB.writeParquet duck citiesFile cities
+    testJoinResults duck salesFile citiesFile
+    testJoinComposition duck salesFile citiesFile
+    testNestedJoin duck salesFile citiesFile (dir / "missing.parquet")
+    testJoinQuotedNames duck salesFile (dir / "quoted.parquet")
+    testJoinInputs duck salesFile citiesFile (dir / "missing.parquet")
+    testEmptyJoin duck salesFile (dir / "empty.parquet") (dir / "missing.parquet")
 
 def unpackInput (row : Row Sales.Input) : Option String × Option Int :=
   (row.get (col Sales.city), row.get (col Sales.amount))
@@ -784,6 +953,7 @@ def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
 
 def test (duck : ParquetFFI.Connection) : IO Unit := do
   testRowAccess
+  testJoins duck
   testPredicates duck
   testRevenueFilter duck
   IO.FS.withTempDir fun dir => do
