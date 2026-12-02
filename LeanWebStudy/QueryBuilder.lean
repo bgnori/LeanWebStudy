@@ -40,6 +40,19 @@ inductive Projection (input : Schema) : Schema → Type where
       (tail : Projection input output) :
       Projection input ({ field with name } :: output)
 
+structure SelectedColumn (schema : Schema) where
+  field : Field
+  column : Column schema field
+
+def keep {schema : Schema} {field : Field} (column : Column schema field) :
+    SelectedColumn schema :=
+  ⟨field, column⟩
+
+def Projection.ofColumns {schema : Schema} : (columns : List (SelectedColumn schema)) →
+    Projection schema (columns.map SelectedColumn.field)
+  | [] => .nil
+  | ⟨_, column⟩ :: rest => .cons column _ (Projection.ofColumns rest)
+
 structure SortKey (schema : Schema) where
   field : Field
   column : Column schema field
@@ -95,12 +108,19 @@ inductive Query : Schema → Type where
   | filterInt32Ge (input : Query schema)
       (column : Column schema { name := name, type := .int32, nullable := true })
       (value : Int) : Query schema
+  | filterInt64Ge (input : Query schema)
+      (column : Column schema { name := name, type := .int64, nullable := nullable })
+      (value : Int) : Query schema
   | select (input : Query schema) (columns : Projection schema output) : Query output
   | aggregate (input : Query schema) (key : Column schema field)
       (keyName : String) (items : List (AggregateItem schema)) :
       Query ({ field with name := keyName } :: items.map AggregateItem.field)
   | orderBy (input : Query schema) (keys : List (SortKey schema)) : Query schema
   | limit (input : Query schema) (count : Nat) : Query schema
+
+def Query.selectColumns (query : Query schema) (columns : List (SelectedColumn schema)) :
+    Query (columns.map SelectedColumn.field) :=
+  query.select (Projection.ofColumns columns)
 
 structure Grouped (schema : Schema) (field : Field) where
   input : Query schema
@@ -191,6 +211,13 @@ private def render : Query schema → Except String Rendered
     pure {
       sql := s!"SELECT * FROM ({result.sql}) AS source WHERE {quoteIdentifier name} >= ?::INTEGER"
       params := result.params.push (some (.int32 value)) }
+  | .filterInt64Ge input (name := name) _ value => do
+    if value < -9223372036854775808 || value > 9223372036854775807 then
+      throw "filter value is outside BIGINT range"
+    let result ← render input
+    pure {
+      sql := s!"SELECT * FROM ({result.sql}) AS source WHERE {quoteIdentifier name} >= ?::BIGINT"
+      params := result.params.push (some (.int64 value)) }
   | .select (output := output) input columns => do
     let result ← render input
     validateNames output
@@ -224,6 +251,7 @@ private def render : Query schema → Except String Rendered
 private def source : Query schema → System.FilePath × Schema
   | .parquet schema file => (file, schema)
   | .filterInt32Ge input _ _ => source input
+  | .filterInt64Ge input _ _ => source input
   | .select input _ => source input
   | .aggregate input _ _ _ => source input
   | .orderBy input _ => source input

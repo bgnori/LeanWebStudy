@@ -29,6 +29,19 @@ let ordered := grouped.orderBy [SortKey.descColumn (col revenue), SortKey.ascCol
 
 `aggregate`には`countRows`と`sum`のcastをそれぞれ任意の順序・個数で指定でき、出力はキーの後に指定順で並ぶ。集計項目が空ならキーだけのグループを返す。`as`には結果の型とNULL可否が一致する`Field`を渡す。キーの名前を変更する場合は`aggregateAs "newName" [...]`を使う。互換用の`groupSum`も残している。
 
+`Sales.citiesByMinimumRevenue file 5000`は、入力をfilterせずに都市別の件数と売上合計を計算し、合計が5000以上の都市名と売上合計だけを返す。集計後の絞り込みと選択は次のように書く。
+
+```lean
+let grouped : Query Output :=
+  (input.groupBy (col city)).aggregate [
+    countRows.as orders,
+    (sum (col amount)).castInt64.as revenue]
+let filtered := grouped.filterInt64Ge (col revenue) 5000
+filtered.selectColumns [keep (col city), keep (col revenue)]
+```
+
+`filterInt64Ge`はnullable・非nullableの`BIGINT`列を比較し、NULLはSQLの比較に従って除外されるが、結果スキーマのNULL可否は変更しない。比較値は符号付き64ビットの範囲外なら実行前にエラーとなる。`selectColumns`は指定した列の名前・型・NULL可否と順序を維持する。空の選択や重複名は実行前に拒否する。別名を付ける場合は従来の`Projection`を使う。このサンプルはソートしないため、結果の行順は保証しない。
+
 実証の呼出例は次のとおり。
 
 ```lean
@@ -40,9 +53,9 @@ def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
   (LeanWebStudy.QueryBuilder.Sales.topCities file).execute connection
 ```
 
-[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
+[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、集計後のfilter・select、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
 
-この実証が実装するfilterはnullableな`INTEGER`列の`>=`と整数値に限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
+この実証が実装するfilterはnullableな`INTEGER`列または`BIGINT`列の`>=`と整数値に限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 
 ## 利用イメージ
 

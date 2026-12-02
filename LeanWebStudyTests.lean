@@ -407,6 +407,22 @@ example : True := by
     have _ := selected.orderBy [SortKey.ascColumn (col Sales.city)]
   trivial
 
+example (grouped : Query Sales.Output) : True := by
+  have _ := grouped.filterInt64Ge (col Sales.revenue) 5000
+  have _ := grouped.filterInt64Ge (col Sales.orders) 1
+  fail_if_success
+    have _ := grouped.filterInt64Ge (col Sales.city) 5000
+  fail_if_success
+    have _ := grouped.filterInt64Ge (col Sales.amount) 5000
+  let selected : Query Sales.RevenueOutput :=
+    grouped.selectColumns [keep (col Sales.city), keep (col Sales.revenue)]
+  have _ := selected.filterInt64Ge (col Sales.revenue) 5000
+  fail_if_success
+    have _ := selected.orderBy [SortKey.ascColumn (col Sales.orders)]
+  fail_if_success
+    have _ := grouped.selectColumns [keep (col Sales.amount)]
+  trivial
+
 def reorderedTopCities (file : System.FilePath) : Query Sales.Output :=
   let input : Query [Sales.amount, Sales.city] := .parquet [Sales.amount, Sales.city] file
   let filtered := input.filterInt32Ge (col Sales.amount) 1000
@@ -492,7 +508,62 @@ def testAggregates (duck : ParquetFFI.Connection) (input : Query Sales.Input) : 
     countRows.as { Sales.orders with name := "" }]
   expectFailure (emptyAlias.execute duck) "column name must not be empty"
 
-def test (duck : ParquetFFI.Connection) : IO Unit :=
+def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "revenue.parquet"
+    let dataset ← match Dataset.fromRows analysisSchema #[
+        #[some (.string "A"), some (.int32 3000)],
+        #[some (.string "A"), some (.int32 2000)],
+        #[some (.string "A"), none],
+        #[some (.string "B"), none],
+        #[some (.string "C"), some (.int32 4999)],
+        #[some (.string "D"), some (.int32 5001)],
+        #[none, some (.int32 5000)]] with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file dataset
+    let query := Sales.citiesByMinimumRevenue file 5000
+    let rows ← (query.orderBy [SortKey.ascColumn (col Sales.city)]).execute duck
+    unless rows.map unpackSums == #[
+        (some "A", some 5000), (some "D", some 5001), (none, some 5000)] do
+      throw (IO.userError s!"Unexpected filtered revenue: {repr rows}")
+    unless (← (Sales.citiesByMinimumRevenue file 5002).execute duck).isEmpty do
+      throw (IO.userError "A threshold above all sums must return no rows")
+    unless (← (Sales.citiesByMinimumRevenue file 9223372036854775807).execute duck).isEmpty do
+      throw (IO.userError "BIGINT maximum threshold must be accepted")
+    let minimumRows ← (Sales.citiesByMinimumRevenue file (-9223372036854775808)).execute duck
+    unless minimumRows.size == 4 do
+      throw (IO.userError "BIGINT minimum threshold must exclude only the NULL sum")
+    expectFailure ((Sales.citiesByMinimumRevenue file 9223372036854775808).execute duck)
+      "filter value is outside BIGINT range"
+    expectFailure ((Sales.citiesByMinimumRevenue file (-9223372036854775809)).execute duck)
+      "filter value is outside BIGINT range"
+
+    let input : Query Sales.Input := .parquet Sales.Input file
+    let grouped : Query Sales.Output :=
+      (input.filterInt32Ge (col Sales.amount) 2000 |>.groupBy (col Sales.city)).aggregate [
+        countRows.as Sales.orders, (sum (col Sales.amount)).castInt64.as Sales.revenue]
+    let ordered : Query [Sales.revenue, Sales.city] :=
+      (grouped.filterInt64Ge (col Sales.orders) 2 |>.filterInt64Ge (col Sales.revenue) 5000)
+        |>.selectColumns [keep (col Sales.revenue), keep (col Sales.city)]
+    match (← (ordered.limit 1).execute duck).toList with
+    | [.cons (.int64 5000) (.cons (.string "A") .nil)] => pure ()
+    | rows => throw (IO.userError s!"Unexpected reordered projection: {repr rows}")
+    let quotedRevenue : QueryBuilder.Field := { Sales.revenue with name := "sum\"value" }
+    let quoted : Query [Sales.city, quotedRevenue] :=
+      ((input.groupBy (col Sales.city)).aggregate [
+        (sum (col Sales.amount)).castInt64.as quotedRevenue]
+        |>.filterInt64Ge (col quotedRevenue) 5001)
+        |>.selectColumns [keep (col Sales.city), keep (col quotedRevenue)]
+    match (← quoted.execute duck).toList with
+    | [.cons (.string "D") (.cons (.int64 5001) .nil)] => pure ()
+    | rows => throw (IO.userError s!"Unexpected quoted filter column: {repr rows}")
+    expectFailure ((grouped.selectColumns []).execute duck) "projection must not be empty"
+    expectFailure ((grouped.selectColumns [keep (col Sales.city), keep (col Sales.city)]).execute duck)
+      "duplicate or ambiguous column name"
+
+def test (duck : ParquetFFI.Connection) : IO Unit := do
+  testRevenueFilter duck
   IO.FS.withTempDir fun dir => do
     let file := dir / "sales'quoted.parquet"
     let writeRows (rows : Array (Array (Option Value))) : IO Unit := do
@@ -575,6 +646,8 @@ def test (duck : ParquetFFI.Connection) : IO Unit :=
     writeRows #[]
     unless (← (Sales.topCities file).execute duck).isEmpty do
       throw (IO.userError "Empty input must return no rows")
+    unless (← (Sales.citiesByMinimumRevenue file 5000).execute duck).isEmpty do
+      throw (IO.userError "Filtering aggregate results of empty input must return no rows")
     let counts := (input.groupBy (col Sales.city)).aggregate [countRows.as Sales.orders]
     let sums := (input.groupBy (col Sales.city)).aggregate [
       (sum (col Sales.amount)).castInt64.as Sales.revenue]
