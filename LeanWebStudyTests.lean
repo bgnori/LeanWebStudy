@@ -1,4 +1,5 @@
 import LeanWebStudy
+import LeanWebStudy.QueryBuilder.Sales
 
 open LeanWebStudy
 
@@ -330,6 +331,160 @@ def analysisSchema : Schema := { fields := #[
   { name := "city", type := .string, nullable := true },
   { name := "amount", type := .int32, nullable := true }] }
 
+namespace QueryBuilderTests
+
+open LeanWebStudy.QueryBuilder
+
+def quotedCity : QueryBuilder.Field := { name := "city\"name", type := .string, nullable := true }
+def quotedAmount : QueryBuilder.Field := { name := "order", type := .int32, nullable := true }
+
+example : True := by
+  fail_if_success
+    have _ : Column Sales.Input Sales.amount := .here
+  trivial
+
+example (_query : Query Sales.Input) : True := by
+  fail_if_success
+    have _ := _query.filterInt32Ge (Column.here : Column Sales.Input Sales.city) 1000
+  trivial
+
+example : True := by
+  let selected : Query [Sales.city] :=
+    (Query.parquet Sales.Input "unused").select (.cons .here "city" .nil)
+  fail_if_success
+    have _ := selected.filterInt32Ge .here 1000
+  trivial
+
+def unpack (row : Row Sales.Output) : Option String × Int × Option Int :=
+  match row with
+  | .cons city (.cons (.int64 orders) (.cons revenue .nil)) =>
+    let city := match city with
+      | .null => none
+      | .string city => some city
+    let revenue := match revenue with
+      | .null => none
+      | .int64 revenue => some revenue
+    (city, orders, revenue)
+
+def test (duck : ParquetFFI.Connection) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "sales'quoted.parquet"
+    let writeRows (rows : Array (Array (Option Value))) : IO Unit := do
+      let dataset ← match Dataset.fromRows analysisSchema rows with
+        | .ok dataset => pure dataset
+        | .error error => throw (IO.userError error)
+      Dataset.DuckDB.writeParquet duck file dataset
+    writeRows #[
+      #[some (.string "A"), some (.int32 1000)],
+      #[some (.string "A"), some (.int32 1500)],
+      #[some (.string "B"), none],
+      #[none, some (.int32 2000)],
+      #[some (.string "E"), some (.int32 2000)],
+      #[some (.string "D"), some (.int32 2000)],
+      #[some (.string "C"), some (.int32 999)]]
+    let result ← (Sales.topCities file).execute duck
+    unless result.map unpack == #[
+        (some "A", 2, some 2500), (some "D", 1, some 2000),
+        (some "E", 1, some 2000), (none, 1, some 2000)] do
+      throw (IO.userError s!"Unexpected typed query result: {repr result}")
+
+    let input : Query Sales.Input := .parquet Sales.Input file
+    let grouped : Query Sales.Output :=
+      input.groupSum .here (.there .here) "city" "orders" "revenue"
+    let allGroups ← (grouped.orderBy [{
+      field := Sales.city, column := .here, ascending := true }]).execute duck
+    unless allGroups.map unpack == #[
+        (some "A", 2, some 2500), (some "B", 1, none),
+        (some "C", 1, some 999), (some "D", 1, some 2000),
+        (some "E", 1, some 2000), (none, 1, some 2000)] do
+      throw (IO.userError s!"Unexpected NULL aggregate result: {repr allGroups}")
+
+    let firstOnly := (input.limit 1).groupSum .here (.there .here) "city" "orders" "revenue"
+    unless (← firstOnly.execute duck).map unpack == #[(some "A", 1, some 1000)] do
+      throw (IO.userError "limit before groupBy must limit input rows")
+    let empty ← (Sales.topCities file |>.limit 0).execute duck
+    unless empty.isEmpty do
+      throw (IO.userError "limit 0 must return no rows")
+    let cities : Query [Sales.city] := input.select (.cons .here "city" .nil)
+    let cityRows ← (cities.limit 1).execute duck
+    match cityRows.toList with
+    | [.cons (.string "A") .nil] => pure ()
+    | _ => throw (IO.userError s!"Unexpected projected result: {repr cityRows}")
+
+    let quotedPath := "'" ++ file.toString.replace "'" "''" ++ "'"
+    discard <| duck.execute <|
+      "COPY (SELECT 1000::INTEGER AS amount, 'A'::VARCHAR AS city, " ++
+      s!"DATE '2020-01-01' AS extra) TO {quotedPath} (FORMAT PARQUET)"
+    unless (← (Sales.topCities file).execute duck).map unpack == #[(some "A", 1, some 1000)] do
+      throw (IO.userError "Reordered columns and extra unsupported types must be accepted")
+
+    let quotedSchema : Dataset.Schema := { fields := #[
+      { name := quotedCity.name, type := .string, nullable := true },
+      { name := quotedAmount.name, type := .int32, nullable := true }] }
+    let quotedDataset ← match Dataset.fromRows quotedSchema #[
+        #[some (.string "O'Brien"), some (.int32 1000)]] with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file quotedDataset
+    let quotedInput : Query [quotedCity, quotedAmount] :=
+      .parquet [quotedCity, quotedAmount] file
+    let quotedQuery : Query Sales.Output :=
+      quotedInput.groupSum .here (.there .here) "city" "orders" "revenue"
+    unless (← quotedQuery.execute duck).map unpack == #[(some "O'Brien", 1, some 1000)] do
+      throw (IO.userError "Quoted identifiers and values must round-trip")
+
+    writeRows #[]
+    unless (← (Sales.topCities file).execute duck).isEmpty do
+      throw (IO.userError "Empty input must return no rows")
+
+    let wrongSchema : Dataset.Schema := { fields := #[
+      { name := "city", type := .string, nullable := true },
+      { name := "amount", type := .int64, nullable := true }] }
+    let wrong ← match Dataset.empty wrongSchema with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file wrong
+    expectFailure ((Sales.topCities file).execute duck) "input column type mismatch"
+    let missing ← match Dataset.empty
+        { fields := #[{ name := "city", type := .string, nullable := true }] } with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file missing
+    expectFailure ((Sales.topCities file).execute duck) "missing input column: amount"
+    expectFailure ((Sales.topCities (dir / "missing.parquet")).execute duck)
+      "Input schema inspection failed"
+
+    let wrongResult : Dataset.DuckDB.QueryResult := {
+      columns := #[
+        { name := "wrong", type := .string, nullable := true },
+        { name := "orders", type := .int64, nullable := true },
+        { name := "revenue", type := .int64, nullable := true }]
+      rows := #[] }
+    match decodeResult Sales.Output wrongResult with
+    | .ok _ => throw (IO.userError "Empty result must still validate column names")
+    | .error _ => pure ()
+    let wrongValue : Dataset.DuckDB.QueryResult := {
+      columns := #[
+        { name := "city", type := .string, nullable := true },
+        { name := "orders", type := .int64, nullable := true },
+        { name := "revenue", type := .int64, nullable := true }]
+      rows := #[#[some (.string "A"), none, some (.int64 1000)]] }
+    match decodeResult Sales.Output wrongValue with
+    | .ok _ => throw (IO.userError "Non-null result must reject NULL")
+    | .error _ => pure ()
+    let tooLarge := { wrongValue with
+      rows := #[#[some (.string "A"), some (.int64 9223372036854775808), none]] }
+    match decodeResult Sales.Output tooLarge with
+    | .ok _ => throw (IO.userError "BIGINT result must reject out-of-range values")
+    | .error _ => pure ()
+    let badFilter := (Query.parquet Sales.Input file).filterInt32Ge (.there .here) 2147483648
+    expectFailure (badFilter.execute duck) "filter value is outside INTEGER range"
+    let duplicate := (Query.parquet Sales.Input file).select
+      (.cons .here "same" (.cons (.there .here) "SAME" .nil))
+    expectFailure (duplicate.execute duck) "duplicate or ambiguous column name"
+
+end QueryBuilderTests
+
 def testParquetAnalysis (duck : ParquetFFI.Connection) : IO Unit :=
   IO.FS.withTempDir fun dir => do
     let file := dir / "sales.parquet"
@@ -602,6 +757,7 @@ def main : IO Unit := do
     throw (IO.userError "In-memory databases must be isolated per connection")
 
   let duck ← ParquetFFI.Connection.openMemory
+  QueryBuilderTests.test duck
   testParquetAnalysis duck
   unless (← duck.execute "SELECT CAST(? AS BIGINT) + 1 AS answer, ? AS label"
       #[.integer 41, .text "ok"]) == #[#[.integer 42, .text "ok"]] do

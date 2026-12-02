@@ -4,11 +4,30 @@
 
 ## 位置付けと範囲
 
-これは新方式の**初期仕様**であり、実装済みのAPIではない。Leanで型付きの分析を組み立て、DuckDBに実行させ、入力と結果を実行時に照合する。Ibisは遅延評価と表操作の参考、Kyselyは型付き列参照の参考とし、どちらの記法やAPIもそのまま再現しない。
+これは新方式の**初期仕様**であり、全て実装済みという意味ではない。Leanで型付きの分析を組み立て、DuckDBに実行させ、入力と結果を実行時に照合する。Ibisは遅延評価と表操作の参考、Kyselyは型付き列参照の参考とし、どちらの記法やAPIもそのまま再現しない。
 
 初期対象は、単一のローカルParquetファイルを読む、読み取り専用の分析である。スキーマ宣言、列選択、filter、単一キーのgroupBy、count・sum、sort、limitと結果取得を対象とする。既存の売上分析を表せることを最初の受入例とする。JOIN、複数ファイル、書込、動的スキーマ、任意SQL、ストリーミングは対象外とする。
 
 画面や既存APIの置換・追加、旧POSTの扱いはこの仕様では決めない。旧Dataset・分析サンプルの契約を新方式の互換性要件とはしない。既存コードと画面の挙動は、実装変更されるまでは変わらない。
+
+## 現在の実証
+
+[QueryBuilder.lean](../../LeanWebStudy/QueryBuilder.lean)と[Sales.lean](../../LeanWebStudy/QueryBuilder/Sales.lean)に、画面から独立した小さな実証がある。`Sales.topCities file`は、スキーマに属する列の証拠を使い、filter・都市別count/sum・sort・limitを組み立てる。`execute connection`は入力の論理スキーマ、結果の列情報と各値を照合し、スキーマに対応した型付き`Row`配列を返す。NULLは型付き`Cell.null`で表す。下の擬似コードの`Option`やrecord構文を実装したものではない。
+
+実証の呼出例は次のとおり。
+
+```lean
+import LeanWebStudy.QueryBuilder.Sales
+
+def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
+    (file : System.FilePath) :
+    IO (Array (LeanWebStudy.QueryBuilder.Row LeanWebStudy.QueryBuilder.Sales.Output)) :=
+  (LeanWebStudy.QueryBuilder.Sales.topCities file).execute connection
+```
+
+[テスト](../../LeanWebStudyTests.lean)は、型の違う列参照の拒否、Parquetからの集計、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
+
+この実証が実装するfilterはnullableな`INTEGER`列の`>=`と整数値に限る。単一キーでのgroupByは`countRows`と`sum(INTEGER)`の`BIGINT`へのcastをまとめた操作のみであり、汎用的な集計式・他の比較演算・record風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 
 ## 利用イメージ
 
@@ -123,8 +142,8 @@ NULLを含むキーの順序、同順位の第2キー、`limit 0`、SQLエラー
 
 ## 実装前に残る判断
 
-- 上の型保証をLeanで実現する具体的なAPI・構文、内部AST、コンパイル方法。
+- 上の型保証をLeanで実現する最終的なAPI・構文、および実証で未対応の比較・集計。
 - Web画面・既存APIへの適用対象、移行時の表示・テスト更新。
-- 型付きFFIの再利用・拡張方法。現行のFFIは`HUGEINT`をLeanに取得できず、結果を全件配列に保持する。
+- 型付きFFIの再利用・拡張方法。実証は既存FFIを使い、SQLで`HUGEINT`の合計を`BIGINT`にcastする。現行のFFIは`HUGEINT`をLeanに取得できず、結果を全件配列に保持する。
 - 入力規模・結果件数の上限、メモリー・I/O・時間の目標、同時実行とキャンセル。初期版の結果は全件配列として返すが、無制限の資源使用を安全と保証するものではない。
 - 将来の非nullable入力、動的スキーマ、複数ファイルや外部ファイル変更を許す場合の照合・一貫性。

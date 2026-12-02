@@ -1,0 +1,251 @@
+import LeanWebStudy.Dataset.DuckDB
+
+namespace LeanWebStudy.QueryBuilder
+
+open LeanWebStudy.Dataset
+
+structure Field where
+  name : String
+  type : DataType
+  nullable : Bool
+  deriving BEq, Repr
+
+abbrev Schema := List Field
+
+inductive Column : Schema → Field → Type where
+  | here : Column (field :: rest) field
+  | there : Column rest field → Column (other :: rest) field
+
+inductive Projection (input : Schema) : Schema → Type where
+  | nil : Projection input []
+  | cons (column : Column input field) (name : String)
+      (tail : Projection input output) :
+      Projection input ({ field with name } :: output)
+
+structure SortKey (schema : Schema) where
+  field : Field
+  column : Column schema field
+  ascending : Bool
+
+inductive Query : Schema → Type where
+  | parquet (schema : Schema) (file : System.FilePath) : Query schema
+  | filterInt32Ge (input : Query schema)
+      (column : Column schema { name := name, type := .int32, nullable := true })
+      (value : Int) : Query schema
+  | select (input : Query schema) (columns : Projection schema output) : Query output
+  | groupSum (input : Query schema) (key : Column schema field)
+      (amount : Column schema { name := amountName, type := .int32, nullable := true })
+      (keyName countName sumName : String) :
+      Query [{ field with name := keyName },
+        { name := countName, type := .int64, nullable := false },
+        { name := sumName, type := .int64, nullable := true }]
+  | orderBy (input : Query schema) (keys : List (SortKey schema)) : Query schema
+  | limit (input : Query schema) (count : Nat) : Query schema
+
+inductive Cell : DataType → Bool → Type where
+  | null : Cell type true
+  | bool (value : Bool) : Cell .bool nullable
+  | int32 (value : Int) : Cell .int32 nullable
+  | int64 (value : Int) : Cell .int64 nullable
+  | string (value : String) : Cell .string nullable
+  deriving Repr
+
+inductive Row : Schema → Type where
+  | nil : Row []
+  | cons (head : Cell field.type field.nullable) (tail : Row rest) : Row (field :: rest)
+  deriving Repr
+
+private def quoteIdentifier (name : String) : String :=
+  "\"" ++ name.replace "\"" "\"\"" ++ "\""
+
+private def validateNames (schema : Schema) : Except String Unit := do
+  let mut names : List String := []
+  for field in schema do
+    if field.name.isEmpty || field.name.contains '\x00' then
+      throw "column name must not be empty or contain NUL"
+    if names.contains field.name.toLower then
+      throw s!"duplicate or ambiguous column name: {field.name}"
+    names := field.name.toLower :: names
+
+private def projectionSql : Projection input output → List String
+  | .nil => []
+  | @Projection.cons _ field _ _ name tail =>
+    (quoteIdentifier field.name ++ " AS " ++ quoteIdentifier name) :: projectionSql tail
+
+private structure Rendered where
+  sql : String
+  params : Array (Option Value)
+
+private def render : Query schema → Except String Rendered
+  | .parquet schema file => do
+    validateNames schema
+    if schema.isEmpty then throw "input schema must not be empty"
+    if schema.any (fun field => !field.nullable) then
+      throw "input columns must be nullable"
+    if file.toString.contains '\x00' then throw "file path must not contain NUL"
+    let columns := schema.map (fun field => quoteIdentifier field.name)
+    pure {
+      sql := "SELECT " ++ String.intercalate ", " columns ++ " FROM read_parquet(?)"
+      params := #[some (.string file.toString)] }
+  | .filterInt32Ge input (name := name) _ value => do
+    if value < -2147483648 || value > 2147483647 then
+      throw "filter value is outside INTEGER range"
+    let result ← render input
+    pure {
+      sql := s!"SELECT * FROM ({result.sql}) AS source WHERE {quoteIdentifier name} >= ?::INTEGER"
+      params := result.params.push (some (.int32 value)) }
+  | .select (output := output) input columns => do
+    let result ← render input
+    validateNames output
+    let projections := projectionSql columns
+    if projections.isEmpty then throw "projection must not be empty"
+    pure { result with sql := "SELECT " ++ String.intercalate ", " projections ++
+      s!" FROM ({result.sql}) AS source" }
+  | .groupSum input (field := field) (amountName := amountName) _ _
+      keyName countName sumName => do
+    let result ← render input
+    validateNames [{ field with name := keyName },
+      { name := countName, type := .int64, nullable := false },
+      { name := sumName, type := .int64, nullable := true }]
+    let key := quoteIdentifier field.name
+    let amount := quoteIdentifier amountName
+    pure { result with sql :=
+      s!"SELECT {key} AS {quoteIdentifier keyName}, count(*) AS {quoteIdentifier countName}, " ++
+      s!"CAST(sum({amount}) AS BIGINT) AS {quoteIdentifier sumName} " ++
+      s!"FROM ({result.sql}) AS source GROUP BY {key}" }
+  | .orderBy input keys => do
+    let result ← render input
+    if keys.isEmpty then throw "at least one sort key is required"
+    let items := keys.map fun key =>
+      let direction := if key.ascending then " ASC" else " DESC"
+      let collation := if key.field.type == .string then " COLLATE \"binary\"" else ""
+      quoteIdentifier key.field.name ++ collation ++ direction ++ " NULLS LAST"
+    pure { result with sql := s!"SELECT * FROM ({result.sql}) AS source ORDER BY " ++
+      String.intercalate ", " items }
+  | .limit input count => do
+    let result ← render input
+    if count > 9223372036854775807 then throw "limit is outside BIGINT range"
+    pure {
+      sql := s!"SELECT * FROM ({result.sql}) AS source LIMIT ?::BIGINT"
+      params := result.params.push (some (.int64 (Int.ofNat count))) }
+
+private def source : Query schema → System.FilePath × Schema
+  | .parquet schema file => (file, schema)
+  | .filterInt32Ge input _ _ => source input
+  | .select input _ => source input
+  | .groupSum input _ _ _ _ _ => source input
+  | .orderBy input _ => source input
+  | .limit input _ => source input
+
+private def sqlType : DataType → String
+  | .bool => "BOOLEAN"
+  | .int32 => "INTEGER"
+  | .int64 => "BIGINT"
+  | .string => "VARCHAR"
+
+private def validateInput (expected : Schema) (result : DuckDB.QueryResult) : Except String Unit := do
+  let mut actual : List (String × String) := []
+  for row in result.rows do
+    match row.toList with
+    | some (.string name) :: some (.string type) :: _ => actual := (name, type) :: actual
+    | _ => throw "invalid DuckDB input schema metadata"
+  for field in expected do
+    let matching := actual.filter (fun column => column.1.toLower == field.name.toLower)
+    match matching with
+    | [(name, type)] =>
+      if name != field.name then throw s!"input column name mismatch: {field.name}"
+      if type != sqlType field.type then
+        throw s!"input column type mismatch: {field.name}: expected {sqlType field.type}, got {type}"
+    | [] => throw s!"missing input column: {field.name}"
+    | _ => throw s!"ambiguous input column: {field.name}"
+
+private def decodeCell : (type : DataType) → (nullable : Bool) → Option Value →
+    Except String (Cell type nullable)
+  | .bool, true, value =>
+    match value with
+    | none => pure .null
+    | some (.bool value) => pure (.bool value)
+    | _ => throw "invalid BOOLEAN result"
+  | .bool, false, value =>
+    match value with
+    | some (.bool value) => pure (.bool value)
+    | _ => throw "invalid non-null BOOLEAN result"
+  | .int32, true, value => do
+    match value with
+    | none => pure .null
+    | some (.int32 value) =>
+      if value < -2147483648 || value > 2147483647 then throw "INTEGER result out of range"
+      pure (.int32 value)
+    | _ => throw "invalid INTEGER result"
+  | .int32, false, value => do
+    match value with
+    | some (.int32 value) =>
+      if value < -2147483648 || value > 2147483647 then throw "INTEGER result out of range"
+      pure (.int32 value)
+    | _ => throw "invalid non-null INTEGER result"
+  | .int64, true, value => do
+    match value with
+    | none => pure .null
+    | some (.int64 value) =>
+      if value < -9223372036854775808 || value > 9223372036854775807 then
+        throw "BIGINT result out of range"
+      pure (.int64 value)
+    | _ => throw "invalid BIGINT result"
+  | .int64, false, value => do
+    match value with
+    | some (.int64 value) =>
+      if value < -9223372036854775808 || value > 9223372036854775807 then
+        throw "BIGINT result out of range"
+      pure (.int64 value)
+    | _ => throw "invalid non-null BIGINT result"
+  | .string, true, value =>
+    match value with
+    | none => pure .null
+    | some (.string value) => pure (.string value)
+    | _ => throw "invalid VARCHAR result"
+  | .string, false, value =>
+    match value with
+    | some (.string value) => pure (.string value)
+    | _ => throw "invalid non-null VARCHAR result"
+
+private def decodeRow : (schema : Schema) → List (Option Value) → Except String (Row schema)
+  | [], [] => pure .nil
+  | field :: rest, value :: values =>
+    return .cons (← decodeCell field.type field.nullable value) (← decodeRow rest values)
+  | _, _ => throw "result row width mismatch"
+
+def decodeResult (schema : Schema) (result : DuckDB.QueryResult) :
+    Except String (Array (Row schema)) := do
+  validateNames schema
+  if result.columns.size != schema.length then throw "result column count mismatch"
+  for (field, column) in schema.zip result.columns.toList do
+    if field.name != column.name || field.type != column.type then
+      throw s!"result column mismatch: {field.name}"
+  result.rows.mapM fun row => decodeRow schema row.toList
+
+def Query.execute (connection : LeanWebStudy.ParquetFFI.Connection) (query : Query schema) :
+    IO (Array (Row schema)) := do
+  let rendered ← match render query with
+    | .ok rendered => pure rendered
+    | .error error => throw (IO.userError s!"Invalid query: {error}")
+  match validateNames schema with
+  | .ok _ => pure ()
+  | .error error => throw (IO.userError s!"Invalid result schema: {error}")
+  let (file, inputSchema) := source query
+  let metadata ← try
+    DuckDB.executeDataset connection "DESCRIBE SELECT * FROM read_parquet(?)"
+      #[some (.string file.toString)]
+  catch error =>
+    throw (IO.userError s!"Input schema inspection failed: {error}")
+  match validateInput inputSchema metadata with
+  | .ok _ => pure ()
+  | .error error => throw (IO.userError s!"Input schema mismatch: {error}")
+  let result ← try
+    DuckDB.executeDataset connection rendered.sql rendered.params
+  catch error =>
+    throw (IO.userError s!"DuckDB query execution failed: {error}")
+  match decodeResult schema result with
+  | .ok rows => pure rows
+  | .error error => throw (IO.userError s!"Result validation failed: {error}")
+
+end LeanWebStudy.QueryBuilder
