@@ -1,5 +1,6 @@
 import LeanWebStudy
 import LeanWebStudy.QueryBuilder.Sales
+import LeanWebStudy.QueryBuilder.TextRecords
 
 open LeanWebStudy
 
@@ -449,6 +450,20 @@ example (grouped : Query Sales.Output)
     have _ := _selected.filter (Predicate.stringEq (col Sales.city) "A")
   trivial
 
+example (input : Query TextRecords.Input) (grouped : Query Sales.Output)
+    (_sales : Query Sales.Input) : True := by
+  have _ := input.filter (Predicate.int64Eq (col TextRecords.recordId) 1)
+  have _ := grouped.filter (Predicate.int64Eq (col Sales.orders) 1)
+  fail_if_success
+    have _ := input.filter (Predicate.int64Eq (col TextRecords.text) 1)
+  fail_if_success
+    have _ := _sales.filter (Predicate.int64Eq (col Sales.amount) 1)
+  fail_if_success
+    have _ := input.filter (Predicate.int64Eq (col TextRecords.recordId) "1")
+  fail_if_success
+    have _ := input.filter (Predicate.int64Eq (col Sales.orders) 1)
+  trivial
+
 example (row : Row Sales.Output) : True := by
   have _ : Option String := row.get (col Sales.city)
   have _ : Int := row.get (col Sales.orders)
@@ -896,6 +911,60 @@ def testPredicates (duck : ParquetFFI.Connection) : IO Unit :=
     unless (← (Sales.salesInCity file "A" 1000).execute duck).isEmpty do
       throw (IO.userError "A predicate on empty input must return no rows")
 
+def testTextRecords (duck : ParquetFFI.Connection) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "text-records.parquet"
+    let schema : Dataset.Schema := { fields := #[
+      { name := "record_id", type := .int64, nullable := true },
+      { name := "text", type := .string, nullable := true }] }
+    let dataset ← match Dataset.fromRows schema #[
+        #[some (.int64 9007199254740993), some (.string "abc")],
+        #[some (.int64 9007199254740993), some (.string "東京")],
+        #[some (.int64 9007199254740993), none],
+        #[some (.int64 9007199254740992), some (.string "other")],
+        #[some (.int64 7), none],
+        #[some (.int64 8), some (.string "")],
+        #[some (.int64 (-9223372036854775808)), some (.string "min")],
+        #[some (.int64 9223372036854775807), some (.string "max")],
+        #[none, some (.string "unmatched")]] with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file dataset
+    let records ← TextRecords.fetch duck file 9007199254740993
+    unless records.size == 3 &&
+        records.contains { recordId := some 9007199254740993, text := some "abc" } &&
+        records.contains { recordId := some 9007199254740993, text := some "東京" } &&
+        records.contains { recordId := some 9007199254740993, text := none } do
+      throw (IO.userError s!"Unexpected text records: {repr records}")
+    unless TextRecords.summarize records == { records := 3, missingTexts := 1, totalLength := 5 } do
+      throw (IO.userError "Lean fold must include matching records and account for NULL text")
+    let missing ← TextRecords.fetch duck file 42
+    unless missing.isEmpty && TextRecords.summarize missing == {} do
+      throw (IO.userError "No matching records must produce an empty array and zero summary")
+    let nullText ← TextRecords.fetch duck file 7
+    let emptyText ← TextRecords.fetch duck file 8
+    unless TextRecords.summarize nullText == { records := 1, missingTexts := 1 } &&
+        TextRecords.summarize emptyText == { records := 1 } do
+      throw (IO.userError "NULL, empty text, and missing records must remain distinct")
+    for (id, value) in [(-9223372036854775808, "min"), (9223372036854775807, "max"),
+        (9007199254740992, "other")] do
+      let found ← TextRecords.fetch duck file id
+      unless found == #[{ recordId := some id, text := some value }] do
+        throw (IO.userError s!"BIGINT equality did not match {id}: {repr found}")
+    let input : Query TextRecords.Input := .parquet TextRecords.Input file
+    let combined := input.filter ((Predicate.int64Eq (col TextRecords.recordId) 9007199254740993).and
+      (Predicate.stringEq (col TextRecords.text) "東京"))
+    let combinedRows ← combined.execute duck
+    unless combinedRows.map TextRecords.TextRecord.ofRow ==
+        #[{ recordId := some 9007199254740993, text := some "東京" }] do
+      throw (IO.userError "Combined equality predicates must bind their parameters in order")
+    expectFailure (TextRecords.fetch duck file 9223372036854775808)
+      "filter value is outside BIGINT range"
+    expectFailure (TextRecords.fetch duck file (-9223372036854775809))
+      "filter value is outside BIGINT range"
+    expectFailure (TextRecords.fetch duck (dir / "missing.parquet") 42)
+      "Input schema inspection failed"
+
 def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
   IO.FS.withTempDir fun dir => do
     let file := dir / "revenue.parquet"
@@ -955,6 +1024,7 @@ def test (duck : ParquetFFI.Connection) : IO Unit := do
   testRowAccess
   testJoins duck
   testPredicates duck
+  testTextRecords duck
   testRevenueFilter duck
   IO.FS.withTempDir fun dir => do
     let file := dir / "sales'quoted.parquet"

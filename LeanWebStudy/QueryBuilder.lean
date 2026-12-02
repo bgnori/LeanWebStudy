@@ -108,6 +108,8 @@ inductive Predicate (schema : Schema) where
       (value : String)
   | int32Ge (column : Column schema { name := name, type := .int32, nullable := nullable })
       (value : Int)
+  | int64Eq (column : Column schema { name := name, type := .int64, nullable := nullable })
+      (value : Int)
   | int64Ge (column : Column schema { name := name, type := .int64, nullable := nullable })
       (value : Int)
   | and (left right : Predicate schema)
@@ -260,6 +262,12 @@ private structure Rendered where
   sql : String
   params : Array (Option Value)
 
+private def renderInt64Comparison (name operator : String) (value : Int) :
+    Except String Rendered := do
+  if value < -9223372036854775808 || value > 9223372036854775807 then
+    throw "filter value is outside BIGINT range"
+  pure { sql := s!"{quoteIdentifier name} {operator} ?::BIGINT", params := #[some (.int64 value)] }
+
 private def renderPredicate : Predicate schema → Except String Rendered
   | .stringEq (name := name) _ value =>
     pure { sql := s!"{quoteIdentifier name} = ?::VARCHAR", params := #[some (.string value)] }
@@ -267,10 +275,8 @@ private def renderPredicate : Predicate schema → Except String Rendered
     if value < -2147483648 || value > 2147483647 then
       throw "filter value is outside INTEGER range"
     pure { sql := s!"{quoteIdentifier name} >= ?::INTEGER", params := #[some (.int32 value)] }
-  | .int64Ge (name := name) _ value => do
-    if value < -9223372036854775808 || value > 9223372036854775807 then
-      throw "filter value is outside BIGINT range"
-    pure { sql := s!"{quoteIdentifier name} >= ?::BIGINT", params := #[some (.int64 value)] }
+  | .int64Eq (name := name) _ value => renderInt64Comparison name "=" value
+  | .int64Ge (name := name) _ value => renderInt64Comparison name ">=" value
   | .and left right => do
     let left ← renderPredicate left
     let right ← renderPredicate right

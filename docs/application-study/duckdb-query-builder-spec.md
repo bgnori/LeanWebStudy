@@ -49,7 +49,37 @@ input.filter ((Predicate.stringEq (col city) "A").and
   (Predicate.int32Ge (col amount) 1000))
 ```
 
-`Predicate.stringEq`は`VARCHAR`の等値比較、`Predicate.int32Ge`・`Predicate.int64Ge`は各整数型の`>=`を表し、`and`で入れ子にできる。型や現在のスキーマに合わない列・値は型検査時に拒否される。比較値はパラメーターとして渡し、整数の範囲外は実行前に拒否する。DuckDBのSQL三値論理に従ってANDを評価し、真となる行のみを残す。比較やANDがNULLを含んでも、filter前に入力全体のNULLを拒否したり、結果スキーマのNULL可否を絞り込んだりしない。
+`Predicate.stringEq`・`Predicate.int64Eq`はそれぞれ`VARCHAR`・`BIGINT`の等値比較、`Predicate.int32Ge`・`Predicate.int64Ge`は各整数型の`>=`を表し、`and`で入れ子にできる。型や現在のスキーマに合わない列・値は型検査時に拒否される。比較値はパラメーターとして渡し、整数の範囲外は実行前に拒否する。DuckDBのSQL三値論理に従ってANDを評価し、真となる行のみを残す。比較やANDがNULLを含んでも、filter前に入力全体のNULLを拒否したり、結果スキーマのNULL可否を絞り込んだりしない。
+
+### 検索したレコードをLeanで処理する実証
+
+[TextRecords.lean](../../LeanWebStudy/QueryBuilder/TextRecords.lean)は、`record_id : BIGINT`で複数のテキスト行を検索し、結果をLeanの構造体に変換してから処理する例である。`record_id`は一意とは限らない関連キーとして扱う。
+
+再現用データは、空の一時ディレクトリでDuckDBから次のSQLを実行すると作れる。`COPY`先には既存ファイルを指定しないこと。
+
+```sql
+COPY (SELECT * FROM (VALUES
+  (9007199254740993::BIGINT, 'abc'),
+  (9007199254740993::BIGINT, '東京'),
+  (9007199254740993::BIGINT, NULL::VARCHAR),
+  (9007199254740992::BIGINT, 'other'),
+  (NULL::BIGINT, 'unmatched')
+) AS texts(record_id, text)) TO 'text-records.parquet' (FORMAT PARQUET);
+```
+
+```lean
+import LeanWebStudy.QueryBuilder.TextRecords
+open LeanWebStudy.QueryBuilder
+
+def runTextExample (connection : LeanWebStudy.ParquetFFI.Connection) :
+    IO TextRecords.Summary := do
+  let records ← TextRecords.fetch connection "text-records.parquet" 9007199254740993
+  pure (TextRecords.summarize records)
+```
+
+`fetch`はDuckDBで等値検索した後、型付き`Row`配列を`TextRecord`配列に`map`する。`summarize`は通常のLeanの`foldl`で行数、NULLテキスト数、NULL以外のテキストの長さの合計を計算する。上の例の結果はそれぞれ3、1、5である。長さは処理例であり、取得後のレコードには別のLean処理も適用できる。該当０件なら空配列と全項目０の結果になる。NULLの`record_id`は等値比較に一致しない。結果の行順は保証しない。
+
+検索だけがDuckDBで実行され、Leanの任意の関数はSQLに変換されない。現在は結果を全件配列に保持するため、大量の一致行に対するストリーミングやメモリー上限は保証しない。検索値は符号付き64ビット範囲内でなければエラーになり、ファイル・スキーマ・結果のエラーも呼出側に伝わる。
 
 ### JOINの実証
 
@@ -118,7 +148,7 @@ def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
 
 [テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、条件式の合成、内部結合と各入力の照合、集計後のfilter・select、名前による結果値の取得と構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
 
-この実証が実装するfilterは`VARCHAR`列の等値比較、`INTEGER`・`BIGINT`列の`>=`とそれらのANDに限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
+この実証が実装するfilterは`VARCHAR`・`BIGINT`列の等値比較、`INTEGER`・`BIGINT`列の`>=`とそれらのANDに限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 
 ## 利用イメージ
 
