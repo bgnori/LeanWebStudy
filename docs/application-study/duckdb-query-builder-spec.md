@@ -42,7 +42,7 @@ filtered.selectColumns [keep (col city), keep (col revenue)]
 
 `filterInt64Ge`はnullable・非nullableの`BIGINT`列を比較し、NULLはSQLの比較に従って除外されるが、結果スキーマのNULL可否は変更しない。比較値は符号付き64ビットの範囲外なら実行前にエラーとなる。`selectColumns`は指定した列の名前・型・NULL可否と順序を維持する。空の選択や重複名は実行前に拒否する。別名を付ける場合は従来の`Projection`を使う。このサンプルはソートしないため、結果の行順は保証しない。
 
-実証の呼出例は次のとおり。
+実証の呼出例は次のとおり。`topCities`は型付き`Row`配列を返す。
 
 ```lean
 import LeanWebStudy.QueryBuilder.Sales
@@ -53,7 +53,11 @@ def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
   (LeanWebStudy.QueryBuilder.Sales.topCities file).execute connection
 ```
 
-[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、集計後のfilter・select、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
+`Sales.fetchCitiesByMinimumRevenue connection file 5000`は実行結果を`CityRevenue`構造体の配列に変換する。呼出側では`entry.city : Option String`と`entry.revenue : Option Int`として扱える。filterでNULLの売上は除外されるが、静的なNULL可否は絞り込まないため`revenue`は`Option`のままである。エラーはそのまま呼出側へ伝わる。
+
+この変換は`CityRevenue.ofRow`で列順に応じた`Row.cons`と`Cell`のパターンマッチを行う。型付きスキーマによって必要なケースは限定されるが、現状は列名による結果値の取得や構造体への自動変換はなく、結果の列順・型に合わせて変換を書く必要がある。
+
+[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、集計後のfilter・select、結果の構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
 
 この実証が実装するfilterはnullableな`INTEGER`列または`BIGINT`列の`>=`と整数値に限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 

@@ -508,6 +508,31 @@ def testAggregates (duck : ParquetFFI.Connection) (input : Query Sales.Input) : 
     countRows.as { Sales.orders with name := "" }]
   expectFailure (emptyAlias.execute duck) "column name must not be empty"
 
+def testCityRevenueRecords (duck : ParquetFFI.Connection)
+    (file missing : System.FilePath) : IO Unit := do
+  let cities ← Sales.fetchCitiesByMinimumRevenue duck file 5000
+  unless cities.size == 3 &&
+      cities.contains { city := some "A", revenue := some 5000 } &&
+      cities.contains { city := some "D", revenue := some 5001 } &&
+      cities.contains { city := none, revenue := some 5000 } do
+    throw (IO.userError s!"Unexpected city revenue records: {repr cities}")
+  unless (← Sales.fetchCitiesByMinimumRevenue duck file 5002).isEmpty do
+    throw (IO.userError "No matching groups must return an empty record array")
+  expectFailure (Sales.fetchCitiesByMinimumRevenue duck missing 5000)
+    "Input schema inspection failed"
+  let input : Query Sales.Input := .parquet Sales.Input file
+  let allSums : Query Sales.RevenueOutput :=
+    (input.groupBy (col Sales.city)).aggregate [
+      (sum (col Sales.amount)).castInt64.as Sales.revenue]
+  let allCities ← (allSums.orderBy [SortKey.ascColumn (col Sales.city)]).execute duck
+  unless allCities.map Sales.CityRevenue.ofRow == #[
+      { city := some "A", revenue := some 5000 },
+      { city := some "B", revenue := none },
+      { city := some "C", revenue := some 4999 },
+      { city := some "D", revenue := some 5001 },
+      { city := none, revenue := some 5000 }] do
+    throw (IO.userError "Record conversion must preserve NULL city and revenue")
+
 def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
   IO.FS.withTempDir fun dir => do
     let file := dir / "revenue.parquet"
@@ -522,6 +547,7 @@ def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
       | .ok dataset => pure dataset
       | .error error => throw (IO.userError error)
     Dataset.DuckDB.writeParquet duck file dataset
+    testCityRevenueRecords duck file (dir / "missing.parquet")
     let query := Sales.citiesByMinimumRevenue file 5000
     let rows ← (query.orderBy [SortKey.ascColumn (col Sales.city)]).execute duck
     unless rows.map unpackSums == #[
