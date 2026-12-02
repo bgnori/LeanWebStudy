@@ -26,7 +26,7 @@
 - 各トラックの入口は目的・現状・読む順序を短く保つ。
 - 詳細な根拠や過去の比較は各トラックの専門文書へ置く。
 - Parquetの方式比較は[アプリStudyの調査文書](./application-study/parquet.md)、
-  LeanからDuckDBを使う分析の現行方針と過去のDataset検討への入口は[Datasetの方針](./application-study/dataset.md)へ置く。
+  LeanからDuckDBへ型検証付きクエリを渡す現行方針と過去のDataset検討への入口は[DuckDBクエリビルダーの方針](./application-study/duckdb-query-builder.md)へ置く。
 - 二つをまたぐ内容は、アプリ側には利用上の結果、開発側にはAPI・契約上の課題を書く。
   根拠を丸ごと複製せず相互リンクする。
 

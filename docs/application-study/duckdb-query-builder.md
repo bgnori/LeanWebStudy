@@ -1,4 +1,4 @@
-# LeanからDuckDBを使う分析の方針
+# LeanからDuckDBを使う型付きクエリビルダーの方針
 
 [アプリStudy](./README.md) / [Parquetの利用方式](./parquet.md)
 

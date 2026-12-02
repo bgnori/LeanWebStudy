@@ -1,10 +1,10 @@
 # 【アーカイブ】Dataset汎用コアMVPの作業計画
 
-[アプリStudy](../README.md) / [現在のDataset方針](../dataset.md) /
+[アプリStudy](../README.md) / [現在のDuckDBクエリ方針](../duckdb-query-builder.md) /
 [当時のDataset実装案](./dataset-original-design.md)
 
 > **過去の作業計画・契約記録。** 以下の推奨、完了条件、見積もりは当時のものであり、
-> 現在の方針や今後の実装計画ではない。[現在のDataset方針](../dataset.md)を参照する。
+> 現在の方針や今後の実装計画ではない。[現在のDuckDBクエリ方針](../duckdb-query-builder.md)を参照する。
 
 ## 目的
 

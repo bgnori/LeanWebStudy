@@ -1,9 +1,9 @@
 # 【アーカイブ】Leanでtech.ml.dataset相当を実装する案
 
-[アプリStudy](../README.md) / [現在のDataset方針](../dataset.md) / [Parquetの利用方式](../parquet.md)
+[アプリStudy](../README.md) / [現在のDuckDBクエリ方針](../duckdb-query-builder.md) / [Parquetの利用方式](../parquet.md)
 
 > **過去の設計・検討記録。** 以下の推奨、工程、見積もり、契約は当時のものを残している。
-> 現在の方針は[Datasetの方針](../dataset.md)を参照する。
+> 現在の方針は[DuckDBクエリビルダーの方針](../duckdb-query-builder.md)を参照する。
 
 範囲1を実装する場合の工程と完了条件は[Dataset汎用コアMVPの作業計画](./dataset-mvp-plan.md)を参照。
 

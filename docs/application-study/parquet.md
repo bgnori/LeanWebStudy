@@ -30,7 +30,7 @@ DuckDBはSQLからParquetを読めるほか、クエリ結果をParquetへ書き
 ## 当初のサンプル導入方針
 
 以下はCLIから始めた当時の方針であり、現在はCLI版・C API版・Dataset版が存在する。
-Datasetの今後の方向は[現行方針](./dataset.md)を参照する。
+LeanからDuckDBへ型検証付きクエリを渡す今後の方向は[現行方針](./duckdb-query-builder.md)を参照する。
 
 最初はDuckDB CLIを使う。セットアップが比較的簡単で、ParquetをSQLで操作する経験を
 小さな実装から得られるためである。CLIの起動コストが問題になった場合は、
