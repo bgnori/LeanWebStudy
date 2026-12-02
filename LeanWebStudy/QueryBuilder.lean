@@ -8,7 +8,7 @@ structure Field where
   name : String
   type : DataType
   nullable : Bool
-  deriving BEq, Repr
+  deriving BEq, DecidableEq, Repr
 
 abbrev Schema := List Field
 
@@ -28,6 +28,12 @@ def Column.named {schema : Schema} (name : String)
     Column schema ((Column.find? name schema).get found).1 :=
   ((Column.find? name schema).get found).2
 
+def col {schema : Schema} (field : Field)
+    (found : (Column.find? field.name schema).isSome = true := by decide)
+    (equal : ((Column.find? field.name schema).get found).1 = field := by decide) :
+    Column schema field :=
+  equal ▸ ((Column.find? field.name schema).get found).2
+
 inductive Projection (input : Schema) : Schema → Type where
   | nil : Projection input []
   | cons (column : Column input field) (name : String)
@@ -39,17 +45,21 @@ structure SortKey (schema : Schema) where
   column : Column schema field
   ascending : Bool
 
+def SortKey.ascColumn {schema : Schema} {field : Field}
+    (column : Column schema field) : SortKey schema :=
+  { field, column, ascending := true }
+
+def SortKey.descColumn {schema : Schema} {field : Field}
+    (column : Column schema field) : SortKey schema :=
+  { field, column, ascending := false }
+
 def SortKey.asc {schema : Schema} (name : String)
     (found : (Column.find? name schema).isSome = true := by decide) : SortKey schema :=
-  { field := ((Column.find? name schema).get found).1
-    column := Column.named name found
-    ascending := true }
+  SortKey.ascColumn (Column.named name found)
 
 def SortKey.desc {schema : Schema} (name : String)
     (found : (Column.find? name schema).isSome = true := by decide) : SortKey schema :=
-  { field := ((Column.find? name schema).get found).1
-    column := Column.named name found
-    ascending := false }
+  SortKey.descColumn (Column.named name found)
 
 inductive Query : Schema → Type where
   | parquet (schema : Schema) (file : System.FilePath) : Query schema

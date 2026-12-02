@@ -14,16 +14,16 @@
 
 [QueryBuilder.lean](../../LeanWebStudy/QueryBuilder.lean)と[Sales.lean](../../LeanWebStudy/QueryBuilder/Sales.lean)に、画面から独立した小さな実証がある。`Sales.topCities file`は、スキーマに属する列の証拠を使い、filter・都市別count/sum・sort・limitを組み立てる。`execute connection`は入力の論理スキーマ、結果の列情報と各値を照合し、スキーマに対応した型付き`Row`配列を返す。NULLは型付き`Cell.null`で表す。下の擬似コードの`Option`やrecord構文を実装したものではない。
 
-`Column.named "amount"`は、文脈から得られるスキーマ内の完全一致する列を名前で参照する。たとえば実際の売上クエリでは、位置を表す`.here`・`.there`を使わずに次のように書ける。
+`col amount`は、宣言済みの`Field`を使って、文脈から得られるスキーマ内の列を参照する。名前だけでなく型とNULL可否も一致する必要がある。実際の売上クエリでは、位置や列名文字列を重ねて書かずに次のように書ける。
 
 ```lean
-let filtered := input.filterInt32Ge (Column.named "amount") 1000
+let filtered := input.filterInt32Ge (col amount) 1000
 let grouped : Query Output :=
-  filtered.groupSum (Column.named "city") (Column.named "amount") "city" "orders" "revenue"
-let ordered := grouped.orderBy [SortKey.desc "revenue", SortKey.asc "city"]
+  filtered.groupSum (col city) (col amount) city.name orders.name revenue.name
+let ordered := grouped.orderBy [SortKey.descColumn (col revenue), SortKey.ascColumn (col city)]
 ```
 
-列名とスキーマがLeanの型検査時に計算できる場合、未知の名前や操作に合わない型は拒否される。名前は大文字・小文字を区別し、select後の別名を参照する。スキーマ内での列の並び替えに依存しない。動的な文字列名をそのまま型安全な参照にするAPIではない。空名や重複名は従来どおり実行前に検査し、実ファイル・結果の照合も引き続き必要である。
+列とスキーマがLeanの型検査時に計算できる場合、存在しない列や名前が同じでも型・NULL可否が異なる列は拒否される。名前は大文字・小文字を区別し、select後は別名を持つ`Field`を参照する。スキーマ内での列の並び替えに依存しない。`Column.named "amount"`による名前からの参照や`SortKey.asc`・`SortKey.desc`も引き続き使えるが、動的な文字列名をそのまま型安全な参照にするAPIではない。空名や重複名は従来どおり実行前に検査し、実ファイル・結果の照合も引き続き必要である。
 
 実証の呼出例は次のとおり。
 

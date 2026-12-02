@@ -357,6 +357,20 @@ example (_query : Query Sales.Input) : True := by
     have _ : SortKey Sales.Input := SortKey.asc "CITY"
   trivial
 
+example (_query : Query Sales.Input) : True := by
+  have _ := _query.filterInt32Ge (col Sales.amount) 1000
+  fail_if_success
+    have _ := _query.filterInt32Ge (col Sales.city) 1000
+  fail_if_success
+    have _ : Column Sales.Input { Sales.amount with type := .int64 } :=
+      col { Sales.amount with type := .int64 }
+  fail_if_success
+    have _ : Column Sales.Input { Sales.amount with nullable := false } :=
+      col { Sales.amount with nullable := false }
+  fail_if_success
+    have _ : Column Sales.Input Sales.revenue := col Sales.revenue
+  trivial
+
 example : True := by
   let selected : Query [Sales.city] :=
     (Query.parquet Sales.Input "unused").select (.cons .here "city" .nil)
@@ -368,16 +382,21 @@ example : True := by
   let selected : Query [{ Sales.city with name := "place" }] :=
     (Query.parquet Sales.Input "unused").select (.cons (Column.named "city") "place" .nil)
   have _ := selected.orderBy [SortKey.asc "place"]
+  have _ := selected.orderBy [SortKey.ascColumn (col { Sales.city with name := "place" })]
   fail_if_success
     have _ := selected.orderBy [SortKey.asc "city"]
+  fail_if_success
+    have _ := selected.orderBy [SortKey.ascColumn (col Sales.city)]
   trivial
 
 def reorderedTopCities (file : System.FilePath) : Query Sales.Output :=
   let input : Query [Sales.amount, Sales.city] := .parquet [Sales.amount, Sales.city] file
-  let filtered := input.filterInt32Ge (Column.named "amount") 1000
+  let filtered := input.filterInt32Ge (col Sales.amount) 1000
   let grouped : Query Sales.Output :=
-    filtered.groupSum (Column.named "city") (Column.named "amount") "city" "orders" "revenue"
-  (grouped.orderBy [SortKey.desc "revenue", SortKey.asc "city"]).limit 10
+    filtered.groupSum (col Sales.city) (col Sales.amount)
+      Sales.city.name Sales.orders.name Sales.revenue.name
+  (grouped.orderBy [SortKey.descColumn (col Sales.revenue),
+    SortKey.ascColumn (col Sales.city)]).limit 10
 
 def unpack (row : Row Sales.Output) : Option String × Int × Option Int :=
   match row with
