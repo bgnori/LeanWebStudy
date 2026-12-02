@@ -103,6 +103,15 @@ def AggregateExpr.as {schema : Schema} {type : DataType} {nullable : Bool}
     (nullabilityMatches : field.nullable = nullable := by first | rfl | decide) : AggregateItem schema :=
   ⟨field, typeMatches ▸ nullabilityMatches ▸ expression⟩
 
+inductive Predicate (schema : Schema) where
+  | stringEq (column : Column schema { name := name, type := .string, nullable := nullable })
+      (value : String)
+  | int32Ge (column : Column schema { name := name, type := .int32, nullable := nullable })
+      (value : Int)
+  | int64Ge (column : Column schema { name := name, type := .int64, nullable := nullable })
+      (value : Int)
+  | and (left right : Predicate schema)
+
 inductive Query : Schema → Type where
   | parquet (schema : Schema) (file : System.FilePath) : Query schema
   | filterInt32Ge (input : Query schema)
@@ -111,6 +120,7 @@ inductive Query : Schema → Type where
   | filterInt64Ge (input : Query schema)
       (column : Column schema { name := name, type := .int64, nullable := nullable })
       (value : Int) : Query schema
+  | filter (input : Query schema) (predicate : Predicate schema) : Query schema
   | select (input : Query schema) (columns : Projection schema output) : Query output
   | aggregate (input : Query schema) (key : Column schema field)
       (keyName : String) (items : List (AggregateItem schema)) :
@@ -223,6 +233,26 @@ private structure Rendered where
   sql : String
   params : Array (Option Value)
 
+private def renderPredicate : Predicate schema → Except String Rendered
+  | .stringEq (name := name) _ value =>
+    pure { sql := s!"{quoteIdentifier name} = ?::VARCHAR", params := #[some (.string value)] }
+  | .int32Ge (name := name) _ value => do
+    if value < -2147483648 || value > 2147483647 then
+      throw "filter value is outside INTEGER range"
+    pure { sql := s!"{quoteIdentifier name} >= ?::INTEGER", params := #[some (.int32 value)] }
+  | .int64Ge (name := name) _ value => do
+    if value < -9223372036854775808 || value > 9223372036854775807 then
+      throw "filter value is outside BIGINT range"
+    pure { sql := s!"{quoteIdentifier name} >= ?::BIGINT", params := #[some (.int64 value)] }
+  | .and left right => do
+    let left ← renderPredicate left
+    let right ← renderPredicate right
+    pure { sql := s!"({left.sql} AND {right.sql})", params := left.params ++ right.params }
+
+private def applyFilter (input predicate : Rendered) : Rendered :=
+  { sql := s!"SELECT * FROM ({input.sql}) AS source WHERE {predicate.sql}"
+    params := input.params ++ predicate.params }
+
 private def render : Query schema → Except String Rendered
   | .parquet schema file => do
     validateNames schema
@@ -234,20 +264,18 @@ private def render : Query schema → Except String Rendered
     pure {
       sql := "SELECT " ++ String.intercalate ", " columns ++ " FROM read_parquet(?)"
       params := #[some (.string file.toString)] }
-  | .filterInt32Ge input (name := name) _ value => do
-    if value < -2147483648 || value > 2147483647 then
-      throw "filter value is outside INTEGER range"
+  | .filterInt32Ge input column value => do
+    let predicate ← renderPredicate (.int32Ge column value)
     let result ← render input
-    pure {
-      sql := s!"SELECT * FROM ({result.sql}) AS source WHERE {quoteIdentifier name} >= ?::INTEGER"
-      params := result.params.push (some (.int32 value)) }
-  | .filterInt64Ge input (name := name) _ value => do
-    if value < -9223372036854775808 || value > 9223372036854775807 then
-      throw "filter value is outside BIGINT range"
+    pure (applyFilter result predicate)
+  | .filterInt64Ge input column value => do
+    let predicate ← renderPredicate (.int64Ge column value)
     let result ← render input
-    pure {
-      sql := s!"SELECT * FROM ({result.sql}) AS source WHERE {quoteIdentifier name} >= ?::BIGINT"
-      params := result.params.push (some (.int64 value)) }
+    pure (applyFilter result predicate)
+  | .filter input predicate => do
+    let predicate ← renderPredicate predicate
+    let result ← render input
+    pure (applyFilter result predicate)
   | .select (output := output) input columns => do
     let result ← render input
     validateNames output
@@ -282,6 +310,7 @@ private def source : Query schema → System.FilePath × Schema
   | .parquet schema file => (file, schema)
   | .filterInt32Ge input _ _ => source input
   | .filterInt64Ge input _ _ => source input
+  | .filter input _ => source input
   | .select input _ => source input
   | .aggregate input _ _ _ => source input
   | .orderBy input _ => source input

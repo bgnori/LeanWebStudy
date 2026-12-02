@@ -42,6 +42,15 @@ filtered.selectColumns [keep (col city), keep (col revenue)]
 
 `filterInt64Ge`はnullable・非nullableの`BIGINT`列を比較し、NULLはSQLの比較に従って除外されるが、結果スキーマのNULL可否は変更しない。比較値は符号付き64ビットの範囲外なら実行前にエラーとなる。`selectColumns`は指定した列の名前・型・NULL可否と順序を維持する。空の選択や重複名は実行前に拒否する。別名を付ける場合は従来の`Projection`を使う。このサンプルはソートしないため、結果の行順は保証しない。
 
+`Sales.salesInCity file "A" 1000`は、都市が`"A"`かつ金額が1000以上の行を返す。型付き条件式を次のように合成する。
+
+```lean
+input.filter ((Predicate.stringEq (col city) "A").and
+  (Predicate.int32Ge (col amount) 1000))
+```
+
+`Predicate.stringEq`は`VARCHAR`の等値比較、`Predicate.int32Ge`・`Predicate.int64Ge`は各整数型の`>=`を表し、`and`で入れ子にできる。型や現在のスキーマに合わない列・値は型検査時に拒否される。比較値はパラメーターとして渡し、整数の範囲外は実行前に拒否する。DuckDBのSQL三値論理に従ってANDを評価し、真となる行のみを残す。比較やANDがNULLを含んでも、filter前に入力全体のNULLを拒否したり、結果スキーマのNULL可否を絞り込んだりしない。
+
 実証の呼出例は次のとおり。`topCities`は型付き`Row`配列を返す。
 
 ```lean
@@ -66,9 +75,9 @@ def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
 
 構造体への変換自体は明示的に書く必要がある。また、Leanの型クラス推論が`row.get`の戻り型を自動で展開できず、比較などでは`let value : Option String := row.get (col Sales.city)`のような型注釈が必要な場合がある。
 
-[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、集計後のfilter・select、名前による結果値の取得と構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
+[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、条件式の合成、集計後のfilter・select、名前による結果値の取得と構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
 
-この実証が実装するfilterはnullableな`INTEGER`列または`BIGINT`列の`>=`と整数値に限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
+この実証が実装するfilterは`VARCHAR`列の等値比較、`INTEGER`・`BIGINT`列の`>=`とそれらのANDに限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 
 ## 利用イメージ
 

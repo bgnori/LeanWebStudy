@@ -423,6 +423,32 @@ example (grouped : Query Sales.Output) : True := by
     have _ := grouped.selectColumns [keep (col Sales.amount)]
   trivial
 
+example (input : Query Sales.Input) : True := by
+  have _ := input.filter ((Predicate.stringEq (col Sales.city) "A").and
+    (Predicate.int32Ge (col Sales.amount) 1000))
+  fail_if_success
+    have _ := input.filter (Predicate.stringEq (col Sales.amount) "A")
+  fail_if_success
+    have _ := input.filter (Predicate.int32Ge (col Sales.city) 1000)
+  fail_if_success
+    have _ := input.filter (Predicate.stringEq (col Sales.city) (1000 : Int))
+  fail_if_success
+    have _ := input.filter (Predicate.int32Ge (col Sales.amount) "1000")
+  fail_if_success
+    have _ := input.filter (Predicate.stringEq (col Sales.revenue) "A")
+  trivial
+
+example (grouped : Query Sales.Output)
+    (_selected : Query [{ Sales.city with name := "place" }, Sales.amount]) : True := by
+  have _ := grouped.filter ((Predicate.stringEq (col Sales.city) "A").and
+    (Predicate.int64Ge (col Sales.orders) 1))
+  have _ := grouped.filter (Predicate.int64Ge (col Sales.revenue) 5000)
+  fail_if_success
+    have _ := grouped.filter (Predicate.int64Ge (col Sales.city) 1)
+  fail_if_success
+    have _ := _selected.filter (Predicate.stringEq (col Sales.city) "A")
+  trivial
+
 example (row : Row Sales.Output) : True := by
   have _ : Option String := row.get (col Sales.city)
   have _ : Int := row.get (col Sales.orders)
@@ -591,6 +617,116 @@ def testRowAccess : IO Unit := do
   unless place == some "A" do
     throw (IO.userError "Named row access must use the selected alias")
 
+def unpackInput (row : Row Sales.Input) : Option String × Option Int :=
+  (row.get (col Sales.city), row.get (col Sales.amount))
+
+def testPredicateValues (duck : ParquetFFI.Connection) (file : System.FilePath) : IO Unit := do
+  let query := Sales.salesInCity file "A" 1000
+  let rows ← (query.orderBy [SortKey.ascColumn (col Sales.amount)]).execute duck
+  unless rows.map unpackInput == #[
+      (some "A", some 1000), (some "A", some 1500),
+      (some "A", some 2147483647)] do
+    throw (IO.userError s!"Unexpected combined filter result: {repr rows}")
+  for city in ["O'Brien", "A' OR 1=1 --", "東京", "A\x00Z", ""] do
+    let rows ← (Sales.salesInCity file city 0).execute duck
+    unless rows.map unpackInput == #[(some city, some 1300)] do
+      throw (IO.userError s!"String predicate did not round-trip: {repr city} {repr rows}")
+  let maximum ← (Sales.salesInCity file "A" 2147483647).execute duck
+  unless maximum.map unpackInput == #[(some "A", some 2147483647)] do
+    throw (IO.userError "INTEGER maximum must be a valid filter value")
+  let minimum ← (Sales.salesInCity file "A" (-2147483648)).execute duck
+  unless minimum.size == 5 && (minimum.map unpackInput).contains (some "A", some (-2147483648)) do
+    throw (IO.userError "INTEGER minimum must include all non-NULL A amounts")
+  expectFailure ((Sales.salesInCity file "missing" 2147483648).execute duck)
+    "filter value is outside INTEGER range"
+  expectFailure ((Sales.salesInCity file "missing" (-2147483649)).execute duck)
+    "filter value is outside INTEGER range"
+
+def testPredicateChaining (duck : ParquetFFI.Connection) (file : System.FilePath) : IO Unit := do
+  let input : Query Sales.Input := .parquet Sales.Input file
+  let predicate : Predicate Sales.Input := (Predicate.stringEq (col Sales.city) "A").and
+    ((Predicate.int32Ge (col Sales.amount) 1400).and
+      (Predicate.int32Ge (col Sales.amount) 1499))
+  let query := (input.filterInt32Ge (col Sales.amount) 0).filter predicate
+  let rows ← (query.orderBy [SortKey.ascColumn (col Sales.amount)] |>.limit 1).execute duck
+  unless rows.map unpackInput == #[(some "A", some 1500)] do
+    throw (IO.userError s!"Nested predicate parameters were bound incorrectly: {repr rows}")
+  let selected : Query [{ Sales.city with name := "place" }, Sales.amount] :=
+    input.select (.cons (col Sales.city) "place" (.cons (col Sales.amount) "amount" .nil))
+  let byAlias := selected.filter ((Predicate.stringEq (col { Sales.city with name := "place" }) "A").and
+    (Predicate.int32Ge (col Sales.amount) 2147483647))
+  unless (← byAlias.execute duck).size == 1 do
+    throw (IO.userError "Predicates must reference selected aliases")
+
+def testPredicateAggregates (duck : ParquetFFI.Connection) (file : System.FilePath) : IO Unit := do
+  let input : Query Sales.Input := .parquet Sales.Input file
+  let grouped : Query Sales.Output :=
+    (input.groupBy (col Sales.city)).aggregate [
+      countRows.as Sales.orders, (sum (col Sales.amount)).castInt64.as Sales.revenue]
+  let predicate : Predicate Sales.Output := (Predicate.stringEq (col Sales.city) "A").and
+    ((Predicate.int64Ge (col Sales.orders) 5).and
+      (Predicate.int64Ge (col Sales.revenue) (-1)))
+  let rows ← (grouped.filter predicate).execute duck
+  unless rows.map unpack == #[(some "A", 6, some 3498)] do
+    throw (IO.userError s!"Unexpected aggregate predicate result: {repr rows}")
+  let nullSum := grouped.filter ((Predicate.stringEq (col Sales.city) "C").and
+    (Predicate.int64Ge (col Sales.revenue) (-9223372036854775808)))
+  unless (← nullSum.execute duck).isEmpty do
+    throw (IO.userError "A NULL aggregate comparison must not pass the filter")
+  let outOfRange := grouped.filter ((Predicate.stringEq (col Sales.city) "missing").and
+    (Predicate.int64Ge (col Sales.orders) 9223372036854775808))
+  expectFailure (outOfRange.execute duck) "filter value is outside BIGINT range"
+
+def testPredicateIdentifiers (duck : ParquetFFI.Connection) (file : System.FilePath) : IO Unit := do
+  let schema : Dataset.Schema := { fields := #[
+    { name := quotedCity.name, type := .string, nullable := true },
+    { name := quotedAmount.name, type := .int32, nullable := true }] }
+  let dataset ← match Dataset.fromRows schema #[
+      #[some (.string "O'Brien"), some (.int32 1000)]] with
+    | .ok dataset => pure dataset
+    | .error error => throw (IO.userError error)
+  Dataset.DuckDB.writeParquet duck file dataset
+  let input : Query [quotedCity, quotedAmount] := .parquet [quotedCity, quotedAmount] file
+  let query := input.filter ((Predicate.stringEq (col quotedCity) "O'Brien").and
+    (Predicate.int32Ge (col quotedAmount) 1000))
+  match (← query.execute duck).toList with
+  | [.cons (.string "O'Brien") (.cons (.int32 1000) .nil)] => pure ()
+  | rows => throw (IO.userError s!"Quoted predicate identifiers did not round-trip: {repr rows}")
+
+def testPredicates (duck : ParquetFFI.Connection) : IO Unit :=
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "predicates.parquet"
+    let dataset ← match Dataset.fromRows analysisSchema #[
+        #[some (.string "A"), some (.int32 999)],
+        #[some (.string "A"), some (.int32 1000)],
+        #[some (.string "A"), some (.int32 1500)],
+        #[some (.string "A"), some (.int32 2147483647)],
+        #[some (.string "A"), some (.int32 (-2147483648))],
+        #[some (.string "A"), none],
+        #[some (.string "B"), some (.int32 1500)],
+        #[some (.string "B"), none],
+        #[some (.string "C"), none],
+        #[none, some (.int32 1500)],
+        #[none, none],
+        #[some (.string "O'Brien"), some (.int32 1300)],
+        #[some (.string "A' OR 1=1 --"), some (.int32 1300)],
+        #[some (.string "東京"), some (.int32 1300)],
+        #[some (.string "A\x00Z"), some (.int32 1300)],
+        #[some (.string ""), some (.int32 1300)]] with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file dataset
+    testPredicateValues duck file
+    testPredicateChaining duck file
+    testPredicateAggregates duck file
+    testPredicateIdentifiers duck (dir / "quoted.parquet")
+    let empty ← match Dataset.empty analysisSchema with
+      | .ok dataset => pure dataset
+      | .error error => throw (IO.userError error)
+    Dataset.DuckDB.writeParquet duck file empty
+    unless (← (Sales.salesInCity file "A" 1000).execute duck).isEmpty do
+      throw (IO.userError "A predicate on empty input must return no rows")
+
 def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
   IO.FS.withTempDir fun dir => do
     let file := dir / "revenue.parquet"
@@ -648,6 +784,7 @@ def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
 
 def test (duck : ParquetFFI.Connection) : IO Unit := do
   testRowAccess
+  testPredicates duck
   testRevenueFilter duck
   IO.FS.withTempDir fun dir => do
     let file := dir / "sales'quoted.parquet"

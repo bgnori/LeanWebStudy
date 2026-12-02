@@ -29,6 +29,11 @@ def topCities (file : System.FilePath) : Query Output :=
   let ordered := grouped.orderBy [SortKey.descColumn (col revenue), SortKey.ascColumn (col city)]
   ordered.limit 10
 
+def salesInCity (file : System.FilePath) (cityName : String) (minimum : Int) : Query Input :=
+  let input : Query Input := .parquet Input file
+  input.filter ((Predicate.stringEq (col city) cityName).and
+    (Predicate.int32Ge (col amount) minimum))
+
 def citiesByMinimumRevenue (file : System.FilePath) (minimum : Int) : Query RevenueOutput :=
   let input : Query Input := .parquet Input file
   let grouped : Query Output :=
