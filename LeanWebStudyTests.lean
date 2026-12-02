@@ -372,6 +372,24 @@ example (_query : Query Sales.Input) : True := by
   trivial
 
 example : True := by
+  have _ : AggregateItem Sales.Input := countRows.as Sales.orders
+  have _ : AggregateItem Sales.Input := (sum (col Sales.amount)).castInt64.as Sales.revenue
+  fail_if_success
+    have _ : AggregateItem Sales.Input := (sum (col Sales.city)).castInt64.as Sales.revenue
+  fail_if_success
+    have _ : AggregateItem Sales.Input := (sum (col Sales.revenue)).castInt64.as Sales.revenue
+  fail_if_success
+    have _ : AggregateItem Sales.Input := countRows.as Sales.revenue
+  fail_if_success
+    have _ : AggregateItem Sales.Input := (sum (col Sales.amount)).castInt64.as Sales.orders
+  fail_if_success
+    have _ : AggregateItem Sales.Input := (sum (col Sales.amount)).as Sales.revenue
+  fail_if_success
+    have _ : AggregateItem Sales.Input :=
+      countRows.as { Sales.orders with type := .int32 }
+  trivial
+
+example : True := by
   let selected : Query [Sales.city] :=
     (Query.parquet Sales.Input "unused").select (.cons .here "city" .nil)
   fail_if_success
@@ -409,6 +427,71 @@ def unpack (row : Row Sales.Output) : Option String × Int × Option Int :=
       | .int64 revenue => some revenue
     (city, orders, revenue)
 
+def unpackCounts (row : Row [Sales.city, Sales.orders]) : Option String × Int :=
+  match row with
+  | .cons city (.cons (.int64 orders) .nil) =>
+    let city := match city with
+      | .null => none
+      | .string city => some city
+    (city, orders)
+
+def unpackSums (row : Row [Sales.city, Sales.revenue]) : Option String × Option Int :=
+  match row with
+  | .cons city (.cons revenue .nil) =>
+    let city := match city with
+      | .null => none
+      | .string city => some city
+    let revenue := match revenue with
+      | .null => none
+      | .int64 revenue => some revenue
+    (city, revenue)
+
+def testAggregates (duck : ParquetFFI.Connection) (input : Query Sales.Input) : IO Unit := do
+  let counts : Query [Sales.city, Sales.orders] :=
+    (input.groupBy (col Sales.city)).aggregate [countRows.as Sales.orders]
+  let countRowsResult ← (counts.orderBy [SortKey.ascColumn (col Sales.city)]).execute duck
+  unless countRowsResult.map unpackCounts == #[
+      (some "A", 2), (some "B", 1), (some "C", 1), (some "D", 1),
+      (some "E", 1), (none, 1)] do
+    throw (IO.userError s!"Unexpected count-only result: {repr countRowsResult}")
+
+  let sums : Query [Sales.city, Sales.revenue] :=
+    (input.groupBy (col Sales.city)).aggregate [(sum (col Sales.amount)).castInt64.as Sales.revenue]
+  let sumRows ← (sums.orderBy [SortKey.ascColumn (col Sales.city)]).execute duck
+  unless sumRows.map unpackSums == #[
+      (some "A", some 2500), (some "B", none), (some "C", some 999),
+      (some "D", some 2000), (some "E", some 2000), (none, some 2000)] do
+    throw (IO.userError s!"Unexpected sum-only result: {repr sumRows}")
+
+  let reversed : Query [Sales.city, Sales.revenue, Sales.orders] :=
+    (input.filterInt32Ge (col Sales.amount) 1000 |>.groupBy (col Sales.city)).aggregate [
+      (sum (col Sales.amount)).castInt64.as Sales.revenue, countRows.as Sales.orders]
+  let reversedRows ← (reversed.orderBy [SortKey.ascColumn (col Sales.city)] |>.limit 1).execute duck
+  match reversedRows.toList with
+  | [.cons (.string "A") (.cons (.int64 2500) (.cons (.int64 2) .nil))] => pure ()
+  | _ => throw (IO.userError s!"Unexpected reversed aggregate result: {repr reversedRows}")
+
+  let repeated : Query [Sales.city, Sales.revenue, { Sales.revenue with name := "second" }] :=
+    (input.limit 2 |>.groupBy (col Sales.city)).aggregate [
+      (sum (col Sales.amount)).castInt64.as Sales.revenue,
+      (sum (col Sales.amount)).castInt64.as { Sales.revenue with name := "second" }]
+  match (← repeated.execute duck).toList with
+  | [.cons (.string "A") (.cons (.int64 2500) (.cons (.int64 2500) .nil))] => pure ()
+  | rows => throw (IO.userError s!"Unexpected repeated aggregate result: {repr rows}")
+
+  let keyOnly : Query [Sales.city] := (input.groupBy (col Sales.city)).aggregate []
+  unless (← keyOnly.execute duck).size == 6 do
+    throw (IO.userError "Grouping without aggregate items must return distinct keys")
+  let duplicateAggregates := (input.groupBy (col Sales.city)).aggregate [
+    countRows.as Sales.orders, countRows.as { Sales.orders with name := "ORDERS" }]
+  expectFailure (duplicateAggregates.execute duck) "duplicate or ambiguous column name"
+  let duplicateKey := (input.groupBy (col Sales.city)).aggregate [
+    countRows.as { Sales.orders with name := "CITY" }]
+  expectFailure (duplicateKey.execute duck) "duplicate or ambiguous column name"
+  let emptyAlias := (input.groupBy (col Sales.city)).aggregate [
+    countRows.as { Sales.orders with name := "" }]
+  expectFailure (emptyAlias.execute duck) "column name must not be empty"
+
 def test (duck : ParquetFFI.Connection) : IO Unit :=
   IO.FS.withTempDir fun dir => do
     let file := dir / "sales'quoted.parquet"
@@ -443,6 +526,8 @@ def test (duck : ParquetFFI.Connection) : IO Unit :=
         (some "C", 1, some 999), (some "D", 1, some 2000),
         (some "E", 1, some 2000), (none, 1, some 2000)] do
       throw (IO.userError s!"Unexpected NULL aggregate result: {repr allGroups}")
+
+    testAggregates duck input
 
     let firstOnly := (input.limit 1).groupSum .here (.there .here) "city" "orders" "revenue"
     unless (← firstOnly.execute duck).map unpack == #[(some "A", 1, some 1000)] do
@@ -479,10 +564,22 @@ def test (duck : ParquetFFI.Connection) : IO Unit :=
         "city" "orders" "revenue"
     unless (← quotedQuery.execute duck).map unpack == #[(some "O'Brien", 1, some 1000)] do
       throw (IO.userError "Quoted identifiers and values must round-trip")
+    let quotedAliases : Query [{ quotedCity with name := "key\"name" },
+        { Sales.orders with name := "count\"name" }] :=
+      (quotedInput.groupBy (col quotedCity)).aggregateAs "key\"name" [
+        countRows.as { Sales.orders with name := "count\"name" }]
+    match (← quotedAliases.execute duck).toList with
+    | [.cons (.string "O'Brien") (.cons (.int64 1) .nil)] => pure ()
+    | rows => throw (IO.userError s!"Quoted aggregate aliases must round-trip: {repr rows}")
 
     writeRows #[]
     unless (← (Sales.topCities file).execute duck).isEmpty do
       throw (IO.userError "Empty input must return no rows")
+    let counts := (input.groupBy (col Sales.city)).aggregate [countRows.as Sales.orders]
+    let sums := (input.groupBy (col Sales.city)).aggregate [
+      (sum (col Sales.amount)).castInt64.as Sales.revenue]
+    unless (← counts.execute duck).isEmpty && (← sums.execute duck).isEmpty do
+      throw (IO.userError "Aggregates over empty input must return no groups")
 
     let wrongSchema : Dataset.Schema := { fields := #[
       { name := "city", type := .string, nullable := true },

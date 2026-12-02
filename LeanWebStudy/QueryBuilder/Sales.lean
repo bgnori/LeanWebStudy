@@ -14,7 +14,9 @@ def topCities (file : System.FilePath) : Query Output :=
   let input : Query Input := .parquet Input file
   let filtered := input.filterInt32Ge (col amount) 1000
   let grouped : Query Output :=
-    filtered.groupSum (col city) (col amount) city.name orders.name revenue.name
+    (filtered.groupBy (col city)).aggregate [
+      countRows.as orders,
+      (sum (col amount)).castInt64.as revenue]
   let ordered := grouped.orderBy [SortKey.descColumn (col revenue), SortKey.ascColumn (col city)]
   ordered.limit 10
 

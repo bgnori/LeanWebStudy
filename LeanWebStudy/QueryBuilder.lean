@@ -61,20 +61,72 @@ def SortKey.desc {schema : Schema} (name : String)
     (found : (Column.find? name schema).isSome = true := by decide) : SortKey schema :=
   SortKey.descColumn (Column.named name found)
 
+inductive SumExpr (schema : Schema) where
+  | int32 (column : Column schema { name := name, type := .int32, nullable := true }) :
+      SumExpr schema
+
+inductive AggregateExpr (schema : Schema) : DataType → Bool → Type where
+  | countRows : AggregateExpr schema .int64 false
+  | castSum (expression : SumExpr schema) : AggregateExpr schema .int64 true
+
+structure AggregateItem (schema : Schema) where
+  field : Field
+  expression : AggregateExpr schema field.type field.nullable
+
+def countRows {schema : Schema} : AggregateExpr schema .int64 false := .countRows
+
+def sum {schema : Schema}
+    (column : Column schema { name := name, type := .int32, nullable := true }) :
+    SumExpr schema :=
+  .int32 column
+
+def SumExpr.castInt64 {schema : Schema} (expression : SumExpr schema) :
+    AggregateExpr schema .int64 true :=
+  .castSum expression
+
+def AggregateExpr.as {schema : Schema} {type : DataType} {nullable : Bool}
+    (expression : AggregateExpr schema type nullable) (field : Field)
+    (typeMatches : field.type = type := by first | rfl | decide)
+    (nullabilityMatches : field.nullable = nullable := by first | rfl | decide) : AggregateItem schema :=
+  ⟨field, typeMatches ▸ nullabilityMatches ▸ expression⟩
+
 inductive Query : Schema → Type where
   | parquet (schema : Schema) (file : System.FilePath) : Query schema
   | filterInt32Ge (input : Query schema)
       (column : Column schema { name := name, type := .int32, nullable := true })
       (value : Int) : Query schema
   | select (input : Query schema) (columns : Projection schema output) : Query output
-  | groupSum (input : Query schema) (key : Column schema field)
-      (amount : Column schema { name := amountName, type := .int32, nullable := true })
-      (keyName countName sumName : String) :
-      Query [{ field with name := keyName },
-        { name := countName, type := .int64, nullable := false },
-        { name := sumName, type := .int64, nullable := true }]
+  | aggregate (input : Query schema) (key : Column schema field)
+      (keyName : String) (items : List (AggregateItem schema)) :
+      Query ({ field with name := keyName } :: items.map AggregateItem.field)
   | orderBy (input : Query schema) (keys : List (SortKey schema)) : Query schema
   | limit (input : Query schema) (count : Nat) : Query schema
+
+structure Grouped (schema : Schema) (field : Field) where
+  input : Query schema
+  key : Column schema field
+
+def Query.groupBy (input : Query schema) (key : Column schema field) : Grouped schema field :=
+  ⟨input, key⟩
+
+def Grouped.aggregateAs (grouped : Grouped schema field) (keyName : String)
+    (items : List (AggregateItem schema)) :
+    Query ({ field with name := keyName } :: items.map AggregateItem.field) :=
+  .aggregate grouped.input grouped.key keyName items
+
+def Grouped.aggregate (grouped : Grouped schema field) (items : List (AggregateItem schema)) :
+    Query (field :: items.map AggregateItem.field) :=
+  grouped.aggregateAs field.name items
+
+def Query.groupSum (input : Query schema) (key : Column schema field)
+    (amount : Column schema { name := amountName, type := .int32, nullable := true })
+    (keyName countName sumName : String) :
+    Query [{ field with name := keyName },
+      { name := countName, type := .int64, nullable := false },
+      { name := sumName, type := .int64, nullable := true }] :=
+  (input.groupBy key).aggregateAs keyName [
+    countRows.as { name := countName, type := .int64, nullable := false },
+    (sum amount).castInt64.as { name := sumName, type := .int64, nullable := true }]
 
 inductive Cell : DataType → Bool → Type where
   | null : Cell type true
@@ -106,6 +158,17 @@ private def projectionSql : Projection input output → List String
   | @Projection.cons _ field _ _ name tail =>
     (quoteIdentifier field.name ++ " AS " ++ quoteIdentifier name) :: projectionSql tail
 
+private def sumSql : SumExpr schema → String
+  | .int32 (name := name) _ => "sum(" ++ quoteIdentifier name ++ ")"
+
+private def aggregateExprSql : {type : DataType} → {nullable : Bool} →
+    AggregateExpr schema type nullable → String
+  | _, _, .countRows => "count(*)"
+  | _, _, .castSum expression => "CAST(" ++ sumSql expression ++ " AS BIGINT)"
+
+private def aggregateSql (item : AggregateItem schema) : String :=
+  aggregateExprSql item.expression ++ " AS " ++ quoteIdentifier item.field.name
+
 private structure Rendered where
   sql : String
   params : Array (Option Value)
@@ -135,18 +198,13 @@ private def render : Query schema → Except String Rendered
     if projections.isEmpty then throw "projection must not be empty"
     pure { result with sql := "SELECT " ++ String.intercalate ", " projections ++
       s!" FROM ({result.sql}) AS source" }
-  | .groupSum input (field := field) (amountName := amountName) _ _
-      keyName countName sumName => do
+  | .aggregate input (field := field) _ keyName items => do
     let result ← render input
-    validateNames [{ field with name := keyName },
-      { name := countName, type := .int64, nullable := false },
-      { name := sumName, type := .int64, nullable := true }]
+    validateNames ({ field with name := keyName } :: items.map AggregateItem.field)
     let key := quoteIdentifier field.name
-    let amount := quoteIdentifier amountName
-    pure { result with sql :=
-      s!"SELECT {key} AS {quoteIdentifier keyName}, count(*) AS {quoteIdentifier countName}, " ++
-      s!"CAST(sum({amount}) AS BIGINT) AS {quoteIdentifier sumName} " ++
-      s!"FROM ({result.sql}) AS source GROUP BY {key}" }
+    let projections := (key ++ " AS " ++ quoteIdentifier keyName) :: items.map aggregateSql
+    pure { result with sql := "SELECT " ++ String.intercalate ", " projections ++
+      s!" FROM ({result.sql}) AS source GROUP BY {key}" }
   | .orderBy input keys => do
     let result ← render input
     if keys.isEmpty then throw "at least one sort key is required"
@@ -167,7 +225,7 @@ private def source : Query schema → System.FilePath × Schema
   | .parquet schema file => (file, schema)
   | .filterInt32Ge input _ _ => source input
   | .select input _ => source input
-  | .groupSum input _ _ _ _ _ => source input
+  | .aggregate input _ _ _ => source input
   | .orderBy input _ => source input
   | .limit input _ => source input
 
