@@ -161,6 +161,36 @@ inductive Row : Schema → Type where
   | cons (head : Cell field.type field.nullable) (tail : Row rest) : Row (field :: rest)
   deriving Repr
 
+def Cell.ScalarType : DataType → Type
+  | .bool => Bool
+  | .int32 => Int
+  | .int64 => Int
+  | .string => String
+
+def Cell.LeanType (type : DataType) (nullable : Bool) : Type :=
+  if nullable then Option (ScalarType type) else ScalarType type
+
+def Cell.toLean : {type : DataType} → {nullable : Bool} →
+    Cell type nullable → Cell.LeanType type nullable
+  | _, true, .null => none
+  | .bool, true, .bool value => some value
+  | .bool, false, .bool value => value
+  | .int32, true, .int32 value => some value
+  | .int32, false, .int32 value => value
+  | .int64, true, .int64 value => some value
+  | .int64, false, .int64 value => value
+  | .string, true, .string value => some value
+  | .string, false, .string value => value
+
+def Row.getCell : {schema : Schema} → {field : Field} →
+    Row schema → Column schema field → Cell field.type field.nullable
+  | _, _, .cons head _, .here => head
+  | _, _, .cons _ tail, .there column => Row.getCell tail column
+
+def Row.get {schema : Schema} {field : Field} (row : Row schema)
+    (column : Column schema field) : Cell.LeanType field.type field.nullable :=
+  (row.getCell column).toLean
+
 private def quoteIdentifier (name : String) : String :=
   "\"" ++ name.replace "\"" "\"\"" ++ "\""
 

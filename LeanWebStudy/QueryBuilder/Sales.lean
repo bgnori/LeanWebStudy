@@ -17,15 +17,7 @@ structure CityRevenue where
   deriving BEq, Repr
 
 def CityRevenue.ofRow (row : Row RevenueOutput) : CityRevenue :=
-  match row with
-  | .cons city (.cons revenue .nil) =>
-    let city := match city with
-      | .null => none
-      | .string city => some city
-    let revenue := match revenue with
-      | .null => none
-      | .int64 revenue => some revenue
-    { city, revenue }
+  { city := row.get (col Sales.city), revenue := row.get (col Sales.revenue) }
 
 def topCities (file : System.FilePath) : Query Output :=
   let input : Query Input := .parquet Input file

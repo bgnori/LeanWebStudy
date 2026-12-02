@@ -423,6 +423,31 @@ example (grouped : Query Sales.Output) : True := by
     have _ := grouped.selectColumns [keep (col Sales.amount)]
   trivial
 
+example (row : Row Sales.Output) : True := by
+  have _ : Option String := row.get (col Sales.city)
+  have _ : Int := row.get (col Sales.orders)
+  have _ : Option Int := row.get (col Sales.revenue)
+  fail_if_success
+    have _ : Int := row.get (col Sales.revenue)
+  fail_if_success
+    have _ : Option Int := row.get (col Sales.city)
+  fail_if_success
+    have _ := row.get (col Sales.amount)
+  fail_if_success
+    have _ := row.get (col { Sales.orders with nullable := true })
+  fail_if_success
+    have _ := row.get (col { Sales.revenue with type := .int32 })
+  trivial
+
+example (row : Row [{ Sales.city with name := "place" }, Sales.revenue]) : True := by
+  have _ : Option String := row.get (col { Sales.city with name := "place" })
+  fail_if_success
+    have _ := row.get (col Sales.city)
+  trivial
+
+example : (Cell.toLean (.bool false : Cell .bool false)) = false := rfl
+example : (Cell.toLean (.int32 7 : Cell .int32 true)) = some (7 : Int) := rfl
+
 def reorderedTopCities (file : System.FilePath) : Query Sales.Output :=
   let input : Query [Sales.amount, Sales.city] := .parquet [Sales.amount, Sales.city] file
   let filtered := input.filterInt32Ge (col Sales.amount) 1000
@@ -532,6 +557,39 @@ def testCityRevenueRecords (duck : ParquetFFI.Connection)
       { city := some "D", revenue := some 5001 },
       { city := none, revenue := some 5000 }] do
     throw (IO.userError "Record conversion must preserve NULL city and revenue")
+  let reversed := allSums.selectColumns [keep (col Sales.revenue), keep (col Sales.city)]
+  let reversedRows ← (reversed.orderBy [SortKey.ascColumn (col Sales.city)]).execute duck
+  let reversedCities : Array Sales.CityRevenue := reversedRows.map fun row =>
+    { city := row.get (col Sales.city), revenue := row.get (col Sales.revenue) }
+  unless reversedCities == allCities.map Sales.CityRevenue.ofRow do
+    throw (IO.userError "Named row access must preserve values after column reordering")
+
+def testRowAccess : IO Unit := do
+  let flag : QueryBuilder.Field := { name := "flag", type := .bool, nullable := true }
+  let quantity : QueryBuilder.Field := { name := "quantity", type := .int32, nullable := false }
+  let label : QueryBuilder.Field := { name := "label", type := .string, nullable := false }
+  let row : Row [flag, quantity, label] :=
+    .cons (.bool true) (.cons (.int32 (-3)) (.cons (.string "item") .nil))
+  let flagValue : Option Bool := row.get (col flag)
+  let quantityValue : Int := row.get (col quantity)
+  let labelValue : String := row.get (col label)
+  unless flagValue == some true && quantityValue == -3 && labelValue == "item" do
+    throw (IO.userError "Named row access returned incorrect typed values")
+  let nullRow : Row [flag] := .cons .null .nil
+  unless (nullRow.get (col flag)).isNone do
+    throw (IO.userError "Named row access must preserve NULL")
+  let countRow : Row Sales.Output :=
+    .cons (.string "A") (.cons (.int64 2) (.cons (.int64 5000) .nil))
+  let count : Int := countRow.get (col Sales.orders)
+  unless count == 2 do
+    throw (IO.userError "Named row access must read non-null aggregate results")
+  let revenue : Option Int := countRow.get (Column.named "revenue")
+  unless revenue == some 5000 do
+    throw (IO.userError "Row access by column name must return the correct value")
+  let renamed : Row [{ Sales.city with name := "place" }] := .cons (.string "A") .nil
+  let place : Option String := renamed.get (col { Sales.city with name := "place" })
+  unless place == some "A" do
+    throw (IO.userError "Named row access must use the selected alias")
 
 def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
   IO.FS.withTempDir fun dir => do
@@ -589,6 +647,7 @@ def testRevenueFilter (duck : ParquetFFI.Connection) : IO Unit :=
       "duplicate or ambiguous column name"
 
 def test (duck : ParquetFFI.Connection) : IO Unit := do
+  testRowAccess
   testRevenueFilter duck
   IO.FS.withTempDir fun dir => do
     let file := dir / "sales'quoted.parquet"

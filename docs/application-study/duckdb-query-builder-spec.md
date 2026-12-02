@@ -12,7 +12,7 @@
 
 ## 現在の実証
 
-[QueryBuilder.lean](../../LeanWebStudy/QueryBuilder.lean)と[Sales.lean](../../LeanWebStudy/QueryBuilder/Sales.lean)に、画面から独立した小さな実証がある。`Sales.topCities file`は、スキーマに属する列の証拠を使い、filter・都市別count/sum・sort・limitを組み立てる。`execute connection`は入力の論理スキーマ、結果の列情報と各値を照合し、スキーマに対応した型付き`Row`配列を返す。NULLは型付き`Cell.null`で表す。下の擬似コードの`Option`やrecord構文を実装したものではない。
+[QueryBuilder.lean](../../LeanWebStudy/QueryBuilder.lean)と[Sales.lean](../../LeanWebStudy/QueryBuilder/Sales.lean)に、画面から独立した小さな実証がある。`Sales.topCities file`は、スキーマに属する列の証拠を使い、filter・都市別count/sum・sort・limitを組み立てる。`execute connection`は入力の論理スキーマ、結果の列情報と各値を照合し、スキーマに対応した型付き`Row`配列を返す。NULLは型付き`Cell.null`で表す。下の擬似コードのrecord風のクエリ構文や、結果のrecordへの自動変換を実装したものではない。
 
 `col amount`は、宣言済みの`Field`を使って、文脈から得られるスキーマ内の列を参照する。名前だけでなく型とNULL可否も一致する必要がある。実際の売上クエリでは、位置や列名文字列を重ねて書かずに次のように書ける。
 
@@ -55,9 +55,18 @@ def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
 
 `Sales.fetchCitiesByMinimumRevenue connection file 5000`は実行結果を`CityRevenue`構造体の配列に変換する。呼出側では`entry.city : Option String`と`entry.revenue : Option Int`として扱える。filterでNULLの売上は除外されるが、静的なNULL可否は絞り込まないため`revenue`は`Option`のままである。エラーはそのまま呼出側へ伝わる。
 
-この変換は`CityRevenue.ofRow`で列順に応じた`Row.cons`と`Cell`のパターンマッチを行う。型付きスキーマによって必要なケースは限定されるが、現状は列名による結果値の取得や構造体への自動変換はなく、結果の列順・型に合わせて変換を書く必要がある。
+`CityRevenue.ofRow`は、クエリと同じ`col`を使って行の値を取得する。
 
-[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、集計後のfilter・select、結果の構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
+```lean
+{ city := row.get (col Sales.city),
+  revenue := row.get (col Sales.revenue) }
+```
+
+`row.get`は型付き`Column`が指す値を返す。nullable列は`Option`、非nullable列は値そのもので、整数は`INTEGER`・`BIGINT`ともにLeanの`Int`となる。値の型・NULL可否と名前が宣言に一致しない列や、選択後に存在しない列は、スキーマが型検査時に計算できれば拒否される。列の並び替え後も同じ参照が使える。別名を付けた場合は別名の`Field`を使う。`row.getCell`では元の型付き`Cell`を取得できる。
+
+構造体への変換自体は明示的に書く必要がある。また、Leanの型クラス推論が`row.get`の戻り型を自動で展開できず、比較などでは`let value : Option String := row.get (col Sales.city)`のような型注釈が必要な場合がある。
+
+[テスト](../../LeanWebStudyTests.lean)は、名前・型の違う列参照とselect後の旧名の拒否、列順変更、集計の選択と順序、集計後のfilter・select、名前による結果値の取得と構造体への変換、NULL、空結果、型幅の不一致、余分な列、引用符を含むパス・識別子、結果照合を検証する。既存画面はこの実証を使用しない。
 
 この実証が実装するfilterはnullableな`INTEGER`列または`BIGINT`列の`>=`と整数値に限る。集計対象は単一キーと`countRows`・nullableな`INTEGER`列の`sum`に限り、`sum`は`BIGINT`へのcastが必須である。他の集計・比較演算やrecord風の構文は未実装である。スキーマと出力名の空・重複等は実行前に検査し、Leanの型検査だけで全てを保証するものではない。結果は全件配列に保持する。以下の仕様全体が完成したことを意味しない。
 
