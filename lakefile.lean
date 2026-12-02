@@ -39,6 +39,9 @@ require «ws-lean» from git
 require «same-port-websocket» from git
   "https://github.com/bgnori/same-port-websocket" @ "83f9a7bf1fea5d0010f063f3f1273b204b5d3199"
 
+require «duckdb-typed-query» from git
+  "https://github.com/bgnori/duckdb-typed-query" @ "62b3cf5878eefc64c8b93e23eedf92c0b2d74171"
+
 lean_lib LeanWebStudy
 
 target sqlite.o pkg : System.FilePath := do
@@ -49,15 +52,6 @@ target sqlite.o pkg : System.FilePath := do
 extern_lib sqlite pkg := do
   let obj <- sqlite.o.fetch
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "sqlite") #[obj]
-
-target duckdbbridge.o pkg : System.FilePath := do
-  let src <- inputFile (pkg.dir / "native" / "duckdb.c") true
-  buildO (pkg.buildDir / "native" / "duckdbbridge.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-fPIC", "-Wall", "-Wextra", "-Werror"]
-
-extern_lib duckdbbridge pkg := do
-  let obj <- duckdbbridge.o.fetch
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "duckdbbridge") #[obj]
 
 target chat.o pkg : System.FilePath := do
   let src <- inputFile (pkg.dir / "native" / "chat.c") true

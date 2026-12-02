@@ -32,7 +32,7 @@
 
 ### 3. P0: スキーマ照合の対象とNULLの証拠が曖昧
 
-**根拠:** [方針書](./duckdb-query-builder.md#目指す境界と保証)は必要な入力列・型と結果列・型・NULLの照合を求め、確認できなければエラーとしている。[Dataset/DuckDB.lean](../../LeanWebStudy/Dataset/DuckDB.lean)の読込は`SELECT *`、[native/duckdb.c](../../native/duckdb.c)のDataset結果メタデータは全列をnullableとして扱う。売上分析は読込後に都市・金額の全値を検査する（[Sales.lean](../../LeanWebStudy/Dataset/Sales.lean)）。
+**根拠:** [方針書](./duckdb-query-builder.md#目指す境界と保証)は必要な入力列・型と結果列・型・NULLの照合を求め、確認できなければエラーとしている。[Dataset/DuckDB.lean](../../LeanWebStudy/Dataset/DuckDB.lean)の読込は`SELECT *`、[native/duckdb.c](https://github.com/bgnori/duckdb-typed-query/blob/main/native/duckdb.c)のDataset結果メタデータは全列をnullableとして扱う。売上分析は読込後に都市・金額の全値を検査する（[Sales.lean](../../LeanWebStudy/Dataset/Sales.lean)）。
 
 **影響:** スキーマの「非NULL宣言」と、対象データ中にNULLがないという値の検査は別の保証である。現FFIのnullable情報だけでは前者を確認できず、空結果の値検査だけでは元データの制約も確認できない。また、キャスト後の型だけを確認しても入力の元の型を確認したことにはならない。
 
@@ -56,7 +56,7 @@
 
 ### 6. P1: 現FFIの再利用範囲と安全なSQL生成境界が未定
 
-**根拠:** [Dataset/DuckDB.lean](../../LeanWebStudy/Dataset/DuckDB.lean)の`executeDataset`はパラメーターを検査し、[native/duckdb.c](../../native/duckdb.c)はBOOLEAN・INTEGER・BIGINT・VARCHARとNULLを扱うが、結果を全件Leanの配列にする。別の[C API](../../LeanWebStudy/ParquetFFI.lean)は結果列名・型幅を返さず、NULLを拒否する。[方針書](./duckdb-query-builder.md#目指す境界と保証)は安全なパラメーター・識別子と結果照合を検討事項としている。
+**根拠:** `executeDataset`はパラメーターを検査し、[native/duckdb.c](https://github.com/bgnori/duckdb-typed-query/blob/main/native/duckdb.c)はBOOLEAN・INTEGER・BIGINT・VARCHARとNULLを扱うが、結果を全件Leanの配列にする。別の[C API](../../LeanWebStudy/ParquetFFI.lean)は結果列名・型幅を返さず、NULLを拒否する。[方針書](./duckdb-query-builder.md#目指す境界と保証)は安全なパラメーター・識別子と結果照合を検討事項としている。
 
 **影響:** 既存の文字列SQL実行を呼ぶだけでは型付きクエリ表現や入力・結果の照合は実現しない。既存の分析FFIだけでは空結果を含む列名・幅の検証に必要なメタデータが返らない。対応外型の列を含む入力も、現在の`SELECT *`経路では選択前に失敗する。
 
@@ -72,7 +72,7 @@
 
 ### 8. P2: 資源目標と測定の合否条件が未定
 
-**根拠:** [方針書](./duckdb-query-builder.md#未決事項と検討の順序)は対象規模や時間・メモリー・I/Oの決定と実測を求める。現FFIはDuckDBのchunkを読みながらも、最終的に全結果をLean配列に保持する（[native/duckdb.c](../../native/duckdb.c)）。
+**根拠:** [方針書](./duckdb-query-builder.md#未決事項と検討の順序)は対象規模や時間・メモリー・I/Oの決定と実測を求める。現FFIはDuckDBのchunkを読みながらも、最終的に全結果をLean配列に保持する（[native/duckdb.c](https://github.com/bgnori/duckdb-typed-query/blob/main/native/duckdb.c)）。
 
 **影響:** 入力全件をLeanに移さなくても、大きな結果やDuckDB内部の集計・ソートで資源が増える。サンプルの`LIMIT 10`は他のクエリの上限や、入力検証・中間処理の資源上限にはならない。pushdown可能であることと、実際に読み込み量や時間が減ることも別である。
 

@@ -31,7 +31,7 @@ sort/limit、明示的なNULL方針を持つcount/sum/min/max、列名で整列�
 sortではNULLを方向によらず末尾に置く。
 
 [Dataset/DuckDB.lean](../../../LeanWebStudy/Dataset/DuckDB.lean) と
-[native/duckdb.c](../../../native/duckdb.c) は、既存ParquetFFI APIを変更せずDataset用の型付きFFIを追加する。
+[native/duckdb.c](https://github.com/bgnori/duckdb-typed-query/blob/main/native/duckdb.c) は、既存ParquetFFI APIを変更せずDataset用の型付きFFIを追加する。
 結果名・型・NULL値をLeanへ返し、値の入力はBool/Int32/Int64/String/NULLのバインドを使う。
 Parquetの対応型はBOOLEAN、INTEGER、BIGINT、VARCHARに限定し、DATEや浮動小数等は明示的に拒否する。
 DuckDB C APIのこの結果経路はParquet列のNULL可否を公開しないため、読込時は全列をnullableとして扱う。

@@ -1,6 +1,6 @@
 import LeanWebStudy
-import LeanWebStudy.QueryBuilder.Sales
-import LeanWebStudy.QueryBuilder.TextRecords
+import DuckDBTypedQuery.QueryBuilder.Sales
+import DuckDBTypedQuery.QueryBuilder.TextRecords
 
 open LeanWebStudy
 

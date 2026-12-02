@@ -12,7 +12,7 @@
 
 ## 現在の実証
 
-[QueryBuilder.lean](../../LeanWebStudy/QueryBuilder.lean)と[Sales.lean](../../LeanWebStudy/QueryBuilder/Sales.lean)に、画面から独立した小さな実証がある。`Sales.topCities file`は、スキーマに属する列の証拠を使い、filter・都市別count/sum・sort・limitを組み立てる。`execute connection`は入力の論理スキーマ、結果の列情報と各値を照合し、スキーマに対応した型付き`Row`配列を返す。NULLは型付き`Cell.null`で表す。下の擬似コードのrecord風のクエリ構文や、結果のrecordへの自動変換を実装したものではない。
+[QueryBuilder.lean](https://github.com/bgnori/duckdb-typed-query/blob/main/DuckDBTypedQuery/QueryBuilder.lean)と[Sales.lean](https://github.com/bgnori/duckdb-typed-query/blob/main/DuckDBTypedQuery/QueryBuilder/Sales.lean)は独立リポジトリに切り出され、このアプリからはLake依存として利用する。`Sales.topCities file`は、スキーマに属する列の証拠を使い、filter・都市別count/sum・sort・limitを組み立てる。`execute connection`は入力の論理スキーマ、結果の列情報と各値を照合し、スキーマに対応した型付き`Row`配列を返す。NULLは型付き`Cell.null`で表す。下の擬似コードのrecord風のクエリ構文や、結果のrecordへの自動変換を実装したものではない。
 
 `col amount`は、宣言済みの`Field`を使って、文脈から得られるスキーマ内の列を参照する。名前だけでなく型とNULL可否も一致する必要がある。実際の売上クエリでは、位置や列名文字列を重ねて書かずに次のように書ける。
 
@@ -53,7 +53,7 @@ input.filter ((Predicate.stringEq (col city) "A").and
 
 ### 検索したレコードをLeanで処理する実証
 
-[TextRecords.lean](../../LeanWebStudy/QueryBuilder/TextRecords.lean)は、`record_id : BIGINT`で複数のテキスト行を検索し、結果をLeanの構造体に変換してから処理する例である。`record_id`は一意とは限らない関連キーとして扱う。
+[TextRecords.lean](https://github.com/bgnori/duckdb-typed-query/blob/main/DuckDBTypedQuery/QueryBuilder/TextRecords.lean)は、`record_id : BIGINT`で複数のテキスト行を検索し、結果をLeanの構造体に変換してから処理する例である。`record_id`は一意とは限らない関連キーとして扱う。
 
 再現用データは、空の一時ディレクトリでDuckDBから次のSQLを実行すると作れる。`COPY`先には既存ファイルを指定しないこと。
 
@@ -68,7 +68,7 @@ COPY (SELECT * FROM (VALUES
 ```
 
 ```lean
-import LeanWebStudy.QueryBuilder.TextRecords
+import DuckDBTypedQuery.QueryBuilder.TextRecords
 open LeanWebStudy.QueryBuilder
 
 def runTextExample (connection : LeanWebStudy.ParquetFFI.Connection) :
@@ -112,7 +112,7 @@ COPY (SELECT * FROM (VALUES
 同じディレクトリから、接続を渡して実行できる。
 
 ```lean
-import LeanWebStudy.QueryBuilder.Sales
+import DuckDBTypedQuery.QueryBuilder.Sales
 open LeanWebStudy.QueryBuilder
 
 def runJoin (connection : LeanWebStudy.ParquetFFI.Connection) :
@@ -125,7 +125,7 @@ def runJoin (connection : LeanWebStudy.ParquetFFI.Connection) :
 実証の呼出例は次のとおり。`topCities`は型付き`Row`配列を返す。
 
 ```lean
-import LeanWebStudy.QueryBuilder.Sales
+import DuckDBTypedQuery.QueryBuilder.Sales
 
 def runExample (connection : LeanWebStudy.ParquetFFI.Connection)
     (file : System.FilePath) :

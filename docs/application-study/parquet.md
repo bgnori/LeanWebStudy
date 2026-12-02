@@ -106,7 +106,7 @@ DuckDB CLIが `PATH` にない場合、初期化やCLIページの実行はエ�
 同じデータ・同じ画面に対するC API版を [`/parquet-ffi/`](../../Pages/parquet-ffi/index.lean) に実装した
 （チャットが同じ画面を複数の通信方式で提供しているのと同じ構成）。
 バックエンドは [ParquetFFI.lean](../../LeanWebStudy/ParquetFFI.lean) と
-[native/duckdb.c](../../native/duckdb.c) で、SQLiteブリッジと同じ
+[native/duckdb.c](https://github.com/bgnori/duckdb-typed-query/blob/main/native/duckdb.c) で、SQLiteブリッジと同じ
 `lean_register_external_class` 方式の独立したCブリッジである。
 CLI版との違いは次のとおり。
 

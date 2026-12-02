@@ -25,7 +25,7 @@ RUN set -eu; \
     rm /tmp/duckdb.gz; \
     duckdb --version
 
-# DuckDB C API library and header for the Lean FFI bridge (native/duckdb.c).
+# DuckDB C API library and header for the duckdb-typed-query FFI bridge.
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
       amd64) sha256="09cc288295964d897b47665d1898e16e8ef176cae9ea615797fc136eae15bd5d" ;; \

@@ -150,6 +150,9 @@ The [current DuckDB query-builder direction](docs/application-study/duckdb-query
 is to let DuckDB execute analysis while Lean describes it in a type-checked
 query representation and validates input and result types. This is a future
 direction, not a description of the current Dataset page.
+The experimental query builder and shared DuckDB FFI now live in
+[duckdb-typed-query](https://github.com/bgnori/duckdb-typed-query), pinned as a
+Lake dependency; the existing Dataset and Parquet pages continue to use it.
 The chat uses libwebsockets through a native C bridge, with Lean JSON validation.
 Messages and recent history travel over WebSocket, not HTTP polling or POST.
 Open `/chat/` in two tabs to try it. A loopback-only ephemeral WebSocket port is
